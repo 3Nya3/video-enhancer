@@ -66,9 +66,11 @@ const FILTER=U+SOURCE+`@group(0) @binding(2) var classification:texture_2d<f32>;
  lo=vec4<f32>(1.1)-lo2/lo;hi=hi2/hi-vec4<f32>(0.1);res=mix(res,clamp(res,lo,hi),0.8);
  textureStore(output,vec2<i32>(gid.xy),res);
 }`;
+// packed holds image rows bottom-up and upstream's res[px*2+py] (py=1 = lower subpixel),
+// so logical parity.y=1 (upper in the flipped space) is upstream py=0.
 const COMPOSE=U+SOURCE+COMPARE+`@group(0) @binding(3) var packed:texture_2d<f32>;
 @group(0) @binding(4) var output:texture_storage_2d<rgba8unorm,write>;
-fn fetchRavu(pixel:vec2<i32>)->f32{let p=clamp(pixel,vec2<i32>(0),vec2<i32>(u.sourceSize)*2-1);let pp=p/2;let parity=p-pp*2;return textureLoad(packed,pp,0)[u32(parity.x*2+parity.y)];}
+fn fetchRavu(pixel:vec2<i32>)->f32{let p=clamp(pixel,vec2<i32>(0),vec2<i32>(u.sourceSize)*2-1);let pp=p/2;let parity=p-pp*2;return textureLoad(packed,pp,0)[u32(parity.x*2+1-parity.y)];}
 fn sampleRavu(uv:vec2<f32>)->f32{let p=uv*vec2<f32>(u.sourceSize*2u)-0.5;let b=vec2<i32>(floor(p));let f=fract(p);return mix(mix(fetchRavu(b),fetchRavu(b+vec2<i32>(1,0)),f.x),mix(fetchRavu(b+vec2<i32>(0,1)),fetchRavu(b+vec2<i32>(1,1)),f.x),f.y);}
 `+START+`
  var rgb=sampleSource(uv).rgb;
