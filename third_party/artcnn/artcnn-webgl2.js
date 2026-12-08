@@ -47,8 +47,9 @@ globalThis.__fvArtcnn = Object.freeze({
     const outputs = last ? "out vec4 outColor;\n"
       : Array.from({ length: og }, (_, o) => `layout(location = ${o}) out vec4 outFeature${o};\n`).join("");
     const store = last
-      // Component parity.x*2+parity.y of row h-1-y; ArtCNN channels are py*2+px.
-      ? "vec4 c = clamp(r0, 0.0, 1.0);\noutColor = vec4(c.z, c.x, c.w, c.y);\n"
+      // Upstream RAVU res[px*2+py] of row h-1-y (compose reads
+      // parity.x*2+1-parity.y); ArtCNN channels are py*2+px.
+      ? "vec4 c = clamp(r0, 0.0, 1.0);\noutColor = vec4(c.x, c.z, c.y, c.w);\n"
       : Array.from({ length: og }, (_, o) => `outFeature${o} = ${relu ? `max(r${o}, vec4(0.0))` : `r${o}`};\n`).join("");
     return `#version 300 es
 precision highp float;

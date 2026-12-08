@@ -128,8 +128,9 @@ fn feature(p:vec2<i32>,g:i32)->vec4<f32>{let q=clamp(p,vec2<i32>(0),vec2<i32>(u.
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) gid:vec3<u32>){
  if(any(gid.xy>=u.sourceSize)){return;}let p=vec2<i32>(gid.xy);
 ${body} ${last?`// Store in RAVU's flipped packed layout so the existing compose reads it:
- // component parity.x*2+parity.y of row h-1-y; ArtCNN channels are py*2+px.
- let c=clamp(r0,vec4<f32>(0.0),vec4<f32>(1.0));textureStore(output,vec2<i32>(p.x,i32(u.sourceSize.y)-1-p.y),vec4<f32>(c.z,c.x,c.w,c.y));`:
+ // upstream RAVU res[px*2+py] of row h-1-y (compose reads parity.x*2+1-parity.y);
+ // ArtCNN channels are py*2+px.
+ let c=clamp(r0,vec4<f32>(0.0),vec4<f32>(1.0));textureStore(output,vec2<i32>(p.x,i32(u.sourceSize.y)-1-p.y),vec4<f32>(c.x,c.z,c.y,c.w));`:
  Array.from({length:og},(_,o)=>`textureStore(output,p*2+vec2<i32>(${o&1},${o>>1}),${layer>=1&&layer<=4?`max(r${o},vec4<f32>(0.0))`:`r${o}`});`).join('')}
 }`;
 }

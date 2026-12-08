@@ -31,9 +31,9 @@ async function run({pixels,sw,sh}){
    device.pushErrorScope('validation');if(!compositor.render({texture},sw,sh,{algorithm,strength}))throw new Error(algorithm+' render refused');await compositor.whenIdle();
    const error=await device.popErrorScope();if(error)throw new Error(algorithm+': '+error.message);
   }
-  // Unflip RAVU's packed layout: component parity.x*2+parity.y of row h-1-y.
+  // Unflip RAVU's packed layout: component px*2+py (py=1 lower) of row h-1-y.
   const shape=[...compositor.shapes.values()].at(-1),{out,stride}=await read(shape.packed,sw,sh,8),view=new DataView(out.buffer),luma=new Array(sw*sh*4);
-  for(let y=0;y<sh;y++)for(let x=0;x<sw;x++)for(let py=0;py<2;py++)for(let px=0;px<2;px++){const row=sh-1-y,component=px*2+(1-py);luma[(y*2+py)*sw*2+x*2+px]=half(view.getUint16(row*stride+x*8+component*2,true));}
+  for(let y=0;y<sh;y++)for(let x=0;x<sw;x++)for(let py=0;py<2;py++)for(let px=0;px<2;px++){const row=sh-1-y,component=px*2+py;luma[(y*2+py)*sw*2+x*2+px]=half(view.getUint16(row*stride+x*8+component*2,true));}
   // End to end at exactly 2x: compose samples packed texel centres, so the
   // 8-bit output luma must follow the network output (chroma kept from source).
   const composed=await read(shape.output,sw*2,sh*2,4),display=new Array(sw*sh*4);
@@ -60,7 +60,7 @@ async function runGl({pixels,sw,sh}){
   for(let g=0;g<4;g++){gl.activeTexture(gl.TEXTURE1+g);gl.bindTexture(gl.TEXTURE_2D,layer?input[g]:null);gl.uniform1i(gl.getUniformLocation(p,'u_feature'+g),1+g);}
   gl.drawArrays(gl.TRIANGLES,0,3);});
  gl.bindFramebuffer(gl.FRAMEBUFFER,packedTarget);const data=new Float32Array(sw*sh*4);gl.readPixels(0,0,sw,sh,gl.RGBA,gl.FLOAT,data);if(gl.getError())throw new Error('WebGL error');
- const luma=new Array(sw*sh*4);for(let y=0;y<sh;y++)for(let x=0;x<sw;x++)for(let py=0;py<2;py++)for(let px=0;px<2;px++)luma[(y*2+py)*sw*2+x*2+px]=data[((sh-1-y)*sw+x)*4+px*2+1-py];
+ const luma=new Array(sw*sh*4);for(let y=0;y<sh;y++)for(let x=0;x<sw;x++)for(let py=0;py<2;py++)for(let px=0;px<2;px++)luma[(y*2+py)*sw*2+x*2+px]=data[((sh-1-y)*sw+x)*4+px*2+py];
  return luma;
 }
 (async()=>{
