@@ -183,7 +183,10 @@ float fetchRavu(ivec2 logicalPixel) {
   logicalPixel = clamp(logicalPixel, ivec2(0), logicalSize - 1);
   ivec2 packedPixel = logicalPixel / 2;
   ivec2 parity = logicalPixel - packedPixel * 2;
-  int index = parity.x * 2 + parity.y;
+  // The packed texture stores image rows bottom-up (step 1 runs under the
+  // flipped VERT), so logical parity.y == 1 is upstream's top subpixel.
+  // Upstream RAVU-Lite-AR stores res[px * 2 + py] with py == 1 = bottom.
+  int index = parity.x * 2 + (1 - parity.y);
   return componentAt(texelFetch(u_packed, packedPixel, 0), index);
 }
 

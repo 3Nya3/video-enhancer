@@ -139,7 +139,7 @@ function state(overrides = {}) {
     assert.equal(exported.suggestedFilename(),'video-enhancer-diagnostics.json');
     await page.waitForFunction(()=>document.querySelector('#feedback').textContent==='Diagnostics saved.');
     await page.setViewportSize({width:320,height:760});
-    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320,'narrow Advanced view has no horizontal overflow');
+    assert.equal(await page.evaluate(()=>document.body.getBoundingClientRect().width),392,'popup width is fixed and never follows the viewport (Firefox sizes the popup from it)');
     await page.locator('body').screenshot({path:path.join(output,'popup-narrow.png')});
     assert.deepEqual(errors,[],'popup has no unhandled browser errors');
     console.log(JSON.stringify({result:'PASS',browser:await browser.version(),headless:true,
