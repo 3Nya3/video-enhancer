@@ -177,5 +177,15 @@ function expectedHalfLut(values){const bits=new Uint32Array(values.buffer,values
   device=mock();dom=surface();await assert.rejects(API.create(device,dom.base,{lut:invalidLut,waitForCompletion:()=>device.wait()}),/requires the bundled/,label+' must be rejected');
   assert.equal(device.uploads.length,0,label+' must not upload misinterpreted LUT bytes');assert.equal(dom.nodes.length,0,label+' rejection removes the overlay');assert.equal(dom.base.style.opacity,'.75');assert.ok(device.resources.every(resource=>resource.dead),label+' rejection destroys all prior GPU allocations');
  }
+ // ArtCNN: optional weights add the mode, its seven passes reuse RAVU compose and RCAS.
+ {const artcnn=new Float32Array(require('node:fs').readFileSync(require('node:path').join(__dirname,'../third_party/artcnn/artcnn-c4f16.bin')).buffer.slice(0));
+  const withArtcnn=await create({artcnn});assert.deepEqual(withArtcnn.compositor.supportedAlgorithms,['native','rcas','ravu','artcnn']);
+  const pipelines=withArtcnn.device.pipelines.filter(config=>/ArtCNN layer/.test(config.label));assert.equal(pipelines.length,7);
+  withArtcnn.dom.base.width=128;withArtcnn.dom.base.height=96;assert.equal(withArtcnn.compositor.render({external:{}},64,48,{algorithm:'artcnn',strength:1}),true);await withArtcnn.compositor.whenIdle();
+  const stages=withArtcnn.device.submissions.at(-1).stages;assert.equal(stages.filter(stage=>!stage.render).length,1+7,'copy plus seven ArtCNN dispatches');assert.equal(stages.filter(stage=>stage.render).length,3,'compose, RCAS and canvas blit');
+  const shape=[...withArtcnn.compositor.shapes.values()].at(-1);assert.ok(shape.featureA&&shape.featureB&&shape.packed&&!shape.classification,'ArtCNN reserves feature maps instead of the RAVU classification');
+  await withArtcnn.compositor.destroy();assert.ok(withArtcnn.device.resources.every(resource=>resource.dead),'ArtCNN resources are released');
+  const lutOnly=await create();assert.throws(()=>lutOnly.compositor.render({external:{}},64,48,{algorithm:'artcnn'}),/Unsupported/);await lutOnly.compositor.destroy();
+  const device=mock(),dom=surface();await assert.rejects(API.create(device,dom.base,{lut,artcnn:artcnn.subarray(4),waitForCompletion:()=>device.wait()}),/C4F16/);}
  console.log('WebGPU compositor host ownership checks passed (mock GPU; no arithmetic or timing claim).');
 })().catch(error=>{console.error(error);process.exitCode=1;});

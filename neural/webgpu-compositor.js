@@ -2,10 +2,15 @@
  * RAVU math is a port of third_party/ravu-lite/ravu-lite-webgl2.js, upstream
  * 3f24e7c53085854d122bb5d6629d1d503ba29e35, LGPL-3.0-or-later; see its LICENSE.
  * RCAS is the existing AMD FidelityFX adaptation (MIT), see THIRD_PARTY_NOTICES.
+ * ArtCNN C4F16 is a port of third_party/artcnn/ArtCNN_C4F16.glsl (Artoriuz/ArtCNN,
+ * MIT); weights are packed by tools/generate-artcnn-weights.py.
  */
 (function(root){
 'use strict';
 const LIMIT=96*1024*1024,MAX_SHAPES=2,MAX_PENDING=4,LUT_W=13,LUT_H=288;
+// ArtCNN keeps two 16-channel half-float feature maps (2w x 2h RGBA16F each):
+// about 59 MiB at 720p and 132 MiB at 1080p, so it gets its own allowance.
+const ARTCNN_EXTRA=160*1024*1024,ARTCNN_LAYERS=[[1,4],[4,4],[4,4],[4,4],[4,4],[4,4],[4,1]],ARTCNN_VEC4=3193;
 const U=`struct Uniforms { sourceSize:vec2<u32>, outputSize:vec2<u32>, strength:f32, compare:u32, gradientCount:u32, protectNoise:u32 };\n@group(0) @binding(0) var<uniform> u:Uniforms;\n`;
 const SOURCE=`@group(0) @binding(1) var source:texture_2d<f32>;
 fn loadSource(p:vec2<i32>)->vec4<f32>{let size=vec2<i32>(textureDimensions(source));return textureLoad(source,clamp(p,vec2<i32>(0),size-1),0);}
@@ -97,6 +102,35 @@ function directCode(native=false){return U+SOURCE+COMPARE+`@group(0) @binding(3)
   rgb=(lobe*(b+d+f+h)+e)/(4.0*lobe+1.0);
  }`}
  textureStore(output,q,vec4<f32>(rgb,1.0));}`;}
+function artcnnCode(layer,weights){
+ // One invocation computes every output channel of one source pixel, with the
+ // weights unrolled as literals like the upstream hook. Feature maps use the
+ // upstream 2x2 texel packing: channel group g lives at 2p+(g&1,g>>1).
+ const [ig,og]=ARTCNN_LAYERS[layer],first=layer===0,skip=layer===5,last=layer===6,stride=1+ig*36;
+ let offset=0;for(let i=0;i<layer;i++)offset+=ARTCNN_LAYERS[i][1]*(1+ARTCNN_LAYERS[i][0]*36);
+ const n=v=>{const s=String(Math.fround(v));return /[.e]/.test(s)?s:s+'.0';},vec=i=>`vec4<f32>(${n(weights[i*4])},${n(weights[i*4+1])},${n(weights[i*4+2])},${n(weights[i*4+3])})`;
+ const features=`@group(0) @binding(1) var features:texture_2d<f32>;
+fn feature(p:vec2<i32>,g:i32)->vec4<f32>{let q=clamp(p,vec2<i32>(0),vec2<i32>(u.sourceSize)-1);return textureLoad(features,q*2+vec2<i32>(g&1,g>>1),0);}
+`;
+ let body='';for(let o=0;o<og;o++)body+=` var r${o}=${vec(offset+o*stride)};\n`;
+ for(let t=0;t<9;t++){const q=`p+vec2<i32>(${t%3-1},${Math.floor(t/3)-1})`;
+  for(let g=0;g<ig;g++){body+=` {let v=${first?`loadLuma(${q})`:`feature(${q},${g})`};`;
+   for(let o=0;o<og;o++){const i=offset+o*stride+1+(g*9+t)*4;body+=first?`r${o}+=${vec(i)}*v;`:`r${o}+=mat4x4<f32>(${vec(i)},${vec(i+1)},${vec(i+2)},${vec(i+3)})*v;`;}
+   body+='}\n';}}
+ if(skip){
+  // Long skip: recompute the first convolution here instead of keeping a third feature map.
+  for(let t=0;t<9;t++){body+=` {let l=loadLuma(p+vec2<i32>(${t%3-1},${Math.floor(t/3)-1}));`;for(let o=0;o<4;o++)body+=`r${o}+=${vec(o*37+1+t*4)}*l;`;body+='}\n';}
+  for(let o=0;o<4;o++)body+=` r${o}+=${vec(o*37)};\n`;
+ }
+ return U+(first?SOURCE:features)+(skip?SOURCE.replace('@binding(1) var source','@binding(2) var source'):'')+`@group(0) @binding(${skip?3:2}) var output:texture_storage_2d<rgba16float,write>;
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) gid:vec3<u32>){
+ if(any(gid.xy>=u.sourceSize)){return;}let p=vec2<i32>(gid.xy);
+${body} ${last?`// Store in RAVU's flipped packed layout so the existing compose reads it:
+ // component parity.x*2+parity.y of row h-1-y; ArtCNN channels are py*2+px.
+ let c=clamp(r0,vec4<f32>(0.0),vec4<f32>(1.0));textureStore(output,vec2<i32>(p.x,i32(u.sourceSize.y)-1-p.y),vec4<f32>(c.z,c.x,c.w,c.y));`:
+ Array.from({length:og},(_,o)=>`textureStore(output,p*2+vec2<i32>(${o&1},${o>>1}),${layer>=1&&layer<=4?`max(r${o},vec4<f32>(0.0))`:`r${o}`});`).join('')}
+}`;
+}
 const BLIT=`@group(0) @binding(0) var image:texture_2d<f32>;
 @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{let p=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));return vec4<f32>(p[i],0.0,1.0);}
 @fragment fn fs(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{return textureLoad(image,vec2<i32>(p.xy),0);}`;
@@ -118,7 +152,7 @@ function rasterCode(code,outputBinding){
 function halfFromBits(n){const sign=(n>>>16)&0x8000,exponent=(n>>>23)&255,mantissa=n&0x7fffff;if(exponent===255)return sign|0x7c00|(mantissa?0x200:0);let e=exponent-127+15;if(e>=31)return sign|0x7c00;if(e<=0){if(e< -10)return sign;const m=mantissa|0x800000,shift=14-e,b=m>>>shift,r=m&((1<<shift)-1),middle=1<<(shift-1);return sign|(b+(r>middle||(r===middle&&(b&1))?1:0));}let b=mantissa>>>13,r=mantissa&8191;if(r>4096||(r===4096&&(b&1))){if(++b===1024){b=0;e++;}}return sign|(e<<10)|b;}
 class Compositor{
  constructor(device,base,options){
-  this.device=device;this.base=base;this.options=options;this.ready=false;this.destroyed=false;this.error=null;this.visible=false;this.lastSkipReason='';this.sourceW=0;this.sourceH=0;this.memoryBytes=0;this.shapes=new Map();this.snapshots=[null,null];this.pending=new Set();this.retired=new Set();this.retirements=new Set();this.textureBytes=new WeakMap();this.slots=[];this.output=null;this.originalOpacity=base.style.opacity;this.supportedAlgorithms=Object.freeze(['native','rcas','ravu']);
+  this.device=device;this.base=base;this.options=options;this.ready=false;this.destroyed=false;this.error=null;this.visible=false;this.lastSkipReason='';this.sourceW=0;this.sourceH=0;this.memoryBytes=0;this.shapes=new Map();this.snapshots=[null,null];this.pending=new Set();this.retired=new Set();this.retirements=new Set();this.textureBytes=new WeakMap();this.slots=[];this.output=null;this.originalOpacity=base.style.opacity;this.supportedAlgorithms=Object.freeze(['native','rcas','ravu']);this.limit=LIMIT+(options.artcnn?ARTCNN_EXTRA:0);
   this.wait=typeof options.waitForCompletion==='function'?options.waitForCompletion:()=>device.queue.onSubmittedWorkDone();
   try{
   this.canvas=base.ownerDocument.createElement('canvas');this.canvas.id=(base.id||'fv-enhancer-canvas')+'-webgpu';this.canvas.setAttribute('aria-hidden','true');
@@ -151,8 +185,14 @@ class Compositor{
    this.device.queue.writeTexture({texture:this.lut},data,{bytesPerRow:LUT_W*8,rowsPerImage:LUT_H},[LUT_W,LUT_H]);
    this.programs.classify=await this.compute('RAVU classify',CLASSIFY,['uniform','texture','storage:rgba8unorm']);
    this.programs.filter=await this.compute('RAVU filter',FILTER,['uniform','texture','texture','texture','storage:rgba16float']);
-   this.programs.compose=await this.raster('RAVU compose',rasterCode(COMPOSE,4),['uniform','texture','texture','texture','sampler']);
-  }else this.supportedAlgorithms=Object.freeze(['native','rcas']);
+  }
+  if(this.options.artcnn){
+   const values=this.options.artcnn;
+   if(!ArrayBuffer.isView(values)||Object.prototype.toString.call(values)!=='[object Float32Array]'||values.length!==ARTCNN_VEC4*4)throw new Error('ArtCNN compositor requires the bundled C4F16 float32 weights.');
+   this.programs.artcnn=await Promise.all(ARTCNN_LAYERS.map((_,layer)=>this.compute('ArtCNN layer '+layer,artcnnCode(layer,values),layer===5?['uniform','texture','texture','storage:rgba16float']:['uniform','texture','storage:rgba16float'])));
+  }
+  if(this.options.lut||this.options.artcnn)this.programs.compose=await this.raster('luma 2x compose',rasterCode(COMPOSE,4),['uniform','texture','texture','texture','sampler']);
+  this.supportedAlgorithms=Object.freeze(['native','rcas',...(this.options.lut?['ravu']:[]),...(this.options.artcnn?['artcnn']:[])]);
   const module=this.device.createShaderModule({label:'Video compositor canvas',code:BLIT});
   this.blit=await this.device.createRenderPipelineAsync({label:'Video compositor canvas',layout:'auto',vertex:{module,entryPoint:'vs'},fragment:{module,entryPoint:'fs',targets:[{format:this.format}]},primitive:{topology:'triangle-list'}});
   await this.wait();
@@ -160,7 +200,7 @@ class Compositor{
  check(){if(this.destroyed)throw new Error('WebGPU compositor was destroyed.');if(this.error)throw this.error;}
  align(){const parent=this.base.parentNode;if(parent&&(this.canvas.parentNode!==parent||this.base.nextSibling!==this.canvas))parent.insertBefore(this.canvas,this.base.nextSibling);const style=this.canvas.style;style.cssText=this.base.style.cssText;style.pointerEvents='none';style.opacity='1';style.visibility=this.visible?(this.base.style.visibility||'visible'):'hidden';}
  setVisible(value){this.visible=!!value&&!this.destroyed;this.base.style.opacity=this.visible?'0':this.originalOpacity;this.align();}
- texture(w,h,format,usage){const bytes=w*h*(format==='rgba16float'?8:4);if(this.memoryBytes+bytes>LIMIT)throw new Error('WebGPU compositor texture budget exceeded.');const texture=this.device.createTexture({size:[w,h],format,usage});this.textureBytes.set(texture,bytes);this.memoryBytes+=bytes;return texture;}
+ texture(w,h,format,usage){const bytes=w*h*(format==='rgba16float'?8:4);if(this.memoryBytes+bytes>this.limit)throw new Error('WebGPU compositor texture budget exceeded.');const texture=this.device.createTexture({size:[w,h],format,usage});this.textureBytes.set(texture,bytes);this.memoryBytes+=bytes;return texture;}
  release(texture){if(texture&&this.textureBytes.has(texture)){texture.destroy();this.memoryBytes-=this.textureBytes.get(texture);this.textureBytes.delete(texture);if(this.output===texture)this.output=null;}}
  freeShape(shape){for(const texture of shape.textures)this.release(texture);}
  collect(){for(const entry of this.retired)this.release(entry);this.retired.clear();}
@@ -171,14 +211,16 @@ class Compositor{
   // which also covers inference/presentation submissions on the shared queue.
   for(let i=0;i<this.snapshots.length;i++){const slot=this.snapshots[i];if(slot&&(slot.w!==w||slot.h!==h)){this.snapshots[i]=null;this.retire(slot.texture);}}
  }
- trim(bytes=0,addingShape=false,protectedTextures=new Set()){for(const [key,shape]of this.shapes){if(this.shapes.size<=MAX_SHAPES-(addingShape?1:0)&&this.memoryBytes+bytes<=LIMIT)break;if(!shape.refs&&!shape.textures.some(texture=>protectedTextures.has(texture))){this.shapes.delete(key);this.freeShape(shape);}}}
+ trim(bytes=0,addingShape=false,protectedTextures=new Set()){for(const [key,shape]of this.shapes){if(this.shapes.size<=MAX_SHAPES-(addingShape?1:0)&&this.memoryBytes+bytes<=this.limit)break;if(!shape.refs&&!shape.textures.some(texture=>protectedTextures.has(texture))){this.shapes.delete(key);this.freeShape(shape);}}}
  layout(sw,sh,ow,oh,{algorithm='ravu',strength=1,compare=true}={}){
   // Only reserve textures read by the selected pipeline. Native/RCAS do not
   // need RAVU features; zero sharpening needs no post-process intermediate.
   const roles=[['source',sw,sh,'rgba8unorm'],['output',ow,oh,'rgba8unorm']];
   if(compare)roles.push(['comparison',sw,sh,'rgba8unorm']);
-  if(algorithm==='ravu'){
-   roles.push(['classification',sw,sh,'rgba8unorm'],['packed',sw,sh,'rgba16float']);
+  if(algorithm==='ravu'||algorithm==='artcnn'){
+   if(algorithm==='ravu')roles.push(['classification',sw,sh,'rgba8unorm']);
+   else roles.push(['featureA',sw*2,sh*2,'rgba16float'],['featureB',sw*2,sh*2,'rgba16float']);
+   roles.push(['packed',sw,sh,'rgba16float']);
    if(strength>0)roles.push(['composed',ow,oh,'rgba8unorm']);
   }
   return roles;
@@ -191,12 +233,12 @@ class Compositor{
   // (or an input being copied) while making room for its additional textures.
   const protectedSet=new Set([...protectedTextures,...(shape?.textures||[])]);
   this.trim(bytes,!shape,protectedSet);
-  if(shape&&!shape.refs&&this.memoryBytes+bytes>LIMIT){
+  if(shape&&!shape.refs&&this.memoryBytes+bytes>this.limit){
    // A mode change can fit on its own yet not alongside obsolete optional
    // roles. Reclaim only drained, unused textures; queued readers and caller
    // inputs stay alive. Otherwise a temporary "busy" could become permanent.
    const needed=new Set(this.layout(sw,sh,ow,oh,config).map(([role])=>role));
-   for(const role of ['comparison','classification','packed','composed']){
+   for(const role of ['comparison','classification','featureA','featureB','packed','composed']){
     const texture=shape[role];
     if(texture&&!needed.has(role)&&!protectedTextures.has(texture)){
      this.release(texture);delete shape[role];
@@ -204,7 +246,7 @@ class Compositor{
     }
    }
   }
-  if((!shape&&this.shapes.size>=MAX_SHAPES)||this.memoryBytes+bytes>LIMIT)return null;
+  if((!shape&&this.shapes.size>=MAX_SHAPES)||this.memoryBytes+bytes>this.limit)return null;
   const usage=GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT;
   const allocated={};
   try{
@@ -221,11 +263,16 @@ class Compositor{
   // Include both retained source-sized predictions before admitting a mode.
   // The bound is unchanged; dimensions and model quality are never reduced.
   const shapeBytes=this.layout(sw,sh,ow,oh,config).reduce((sum,[,w,h,format])=>sum+w*h*(format==='rgba16float'?8:4),0);
-  return shapeBytes+sw*sh*8+(this.options.lut?LUT_W*LUT_H*8:0)+MAX_PENDING*32<=LIMIT;
+  return shapeBytes+sw*sh*8+(this.options.lut?LUT_W*LUT_H*8:0)+MAX_PENDING*32<=this.limit;
  }
  group(program,resources){return this.device.createBindGroup({layout:program.layout,entries:resources.map((resource,binding)=>({binding,resource:program.kinds[binding]==='uniform'?{buffer:resource}:program.kinds[binding]==='external'||program.kinds[binding]==='sampler'?resource:resource.createView()}))});}
  dispatch(encoder,program,resources,w,h){const pass=encoder.beginComputePass({label:'Video compositor compute'});pass.setPipeline(program.pipeline);pass.setBindGroup(0,this.group(program,resources));pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();}
  drawSpatial(encoder,program,resources,output){const pass=encoder.beginRenderPass({colorAttachments:[{view:output.createView(),loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}]});pass.setPipeline(program.pipeline);pass.setBindGroup(0,this.group(program,resources));pass.draw(3);pass.end();}
+ dispatchArtcnn(encoder,uniform,shape,w,h){const [a,b]=[shape.featureA,shape.featureB],programs=this.programs.artcnn;
+  this.dispatch(encoder,programs[0],[uniform,shape.source,a],w,h);
+  for(let layer=1;layer<5;layer++)this.dispatch(encoder,programs[layer],layer%2?[uniform,a,b]:[uniform,b,a],w,h);
+  this.dispatch(encoder,programs[5],[uniform,a,shape.source,b],w,h);this.dispatch(encoder,programs[6],[uniform,b,shape.packed],w,h);
+ }
  copySource(encoder,descriptor,output,uniform,w,h){if(!descriptor||!!descriptor.external===!!descriptor.texture)throw new Error('A compositor source must contain exactly one external or texture resource.');const program=descriptor.external?this.programs.external:this.programs.copy;if(!program)throw new Error('External compositor capture was not prepared.');this.dispatch(encoder,program,[uniform,descriptor.external||descriptor.texture,output],w,h);}
  submit(encoder,slot=null,shape=null){const command=encoder.finish();if(slot)slot.pending=true;if(shape)shape.refs++;const record={promise:null};try{this.device.queue.submit([command]);}catch(error){if(slot)slot.pending=false;if(shape)shape.refs--;throw error;}let completion;try{completion=this.wait();}catch(error){completion=Promise.reject(error);}record.promise=Promise.resolve(completion).catch(error=>{this.error=error instanceof Error?error:new Error(String(error));throw this.error;}).finally(()=>{if(slot)slot.pending=false;if(shape)shape.refs--;this.pending.delete(record);});this.pending.add(record);record.promise.catch(()=>{});return record.promise;}
  render(source,sw,sh,{algorithm='native',strength=0,compare=false,comparisonSource=null,protectNoise=false}={}){
@@ -238,9 +285,11 @@ class Compositor{
   const data=new ArrayBuffer(32),view=new DataView(data);[sw,sh,ow,oh].forEach((v,i)=>view.setUint32(i*4,v,true));view.setFloat32(16,strength,true);view.setUint32(20,compare?1:0,true);view.setUint32(24,9,true);view.setUint32(28,protectNoise?1:0,true);this.device.queue.writeBuffer(slot.buffer,0,data);
   const encoder=this.device.createCommandEncoder({label:'Video compositor frame'});this.copySource(encoder,source,shape.source,slot.buffer,sw,sh);
   const comparison=compare&&comparisonSource?shape.comparison:shape.source;if(comparison!==shape.source)this.copySource(encoder,comparisonSource,comparison,slot.buffer,sw,sh);
-  if(algorithm==='ravu'){
-   this.dispatch(encoder,this.programs.classify,[slot.buffer,shape.source,shape.classification],sw,sh);
-   this.dispatch(encoder,this.programs.filter,[slot.buffer,shape.source,shape.classification,this.lut,shape.packed],sw,sh);
+  if(algorithm==='ravu'||algorithm==='artcnn'){
+   if(algorithm==='ravu'){
+    this.dispatch(encoder,this.programs.classify,[slot.buffer,shape.source,shape.classification],sw,sh);
+    this.dispatch(encoder,this.programs.filter,[slot.buffer,shape.source,shape.classification,this.lut,shape.packed],sw,sh);
+   }else this.dispatchArtcnn(encoder,slot.buffer,shape,sw,sh);
    this.drawSpatial(encoder,this.programs.compose,[slot.buffer,shape.source,comparison,shape.packed,this.sampler],strength>0?shape.composed:shape.output);
    if(strength>0)this.drawSpatial(encoder,this.programs.rcas,[slot.buffer,shape.composed,shape.composed,this.sampler],shape.output);
   }else this.drawSpatial(encoder,this.programs[algorithm],[slot.buffer,shape.source,comparison,this.sampler],shape.output);

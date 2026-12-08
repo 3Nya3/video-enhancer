@@ -34,12 +34,13 @@ const labels = {off:"Disabled",idle:"Waiting","no-video":"No video",preparing:"P
   ok:"Ready","no-webgl":"GPU unavailable",tainted:"Video blocked",error:"Unavailable"};
 const tones = {off:"off",idle:"warn","no-video":"warn",preparing:"warn",buffering:"warn",ok:"ok",
   "no-webgl":"error",tainted:"error",error:"error"};
-const modeNames = {off:"Off",native:"Original",rcas:"FSR1",ravu:"RAVU-lite"};
+const modeNames = {off:"Off",native:"Original",rcas:"FSR1",ravu:"RAVU-lite",artcnn:"ArtCNN"};
 const modeHints = {
   off:"Choose an image mode, or enable frame interpolation below.",
   native:"Original image without sharpening. Interpolation can be used separately.",
   rcas:"Spatial upscaling with adjustable sharpening.",
   ravu:"Edge-directed upscaling with adjustable sharpening.",
+  artcnn:"Neural 2× luma upscaling (ArtCNN C4F16) with adjustable sharpening. Uses more GPU than RAVU-lite.",
 };
 const engineNames = {ifrnet:"IFRNet-S",analytic:"Analytic Flow",classic:"Legacy LK"};
 /* PERSONAL_ONLY_BEGIN */
@@ -90,8 +91,8 @@ function healthSummary(state) {
 
 function renderControls(settings) {
   const mode = settings.mode || "off";
-  const renderOn = ["native","rcas","ravu"].includes(mode);
-  const spatialOn = ["rcas","ravu"].includes(mode);
+  const renderOn = ["native","rcas","ravu","artcnn"].includes(mode);
+  const spatialOn = ["rcas","ravu","artcnn"].includes(mode);
   const enabled = settings.fiInfra === true;
   setPressed(modeChips,"mode",mode);
   setPressed(qualityChips,"quality",settings.quality);

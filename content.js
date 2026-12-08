@@ -5,7 +5,7 @@ if (typeof FiQuality === "undefined" && typeof require === "function") globalThi
  * Firefox Video Enhancer
  *
  * The main <video> becomes a WebGL2 texture and is drawn on an overlaid canvas
- * with FSR1 (EASU + RCAS) or RAVU-lite AR + RCAS. In Disabled mode, no canvas
+ * with FSR1 (EASU + RCAS), RAVU-lite AR + RCAS or ArtCNN C4F16 + RCAS. In Disabled mode, no canvas
  * or rendering callback remains active.
  *
  * Canvas as a sibling immediately after <video> (same container):
@@ -97,7 +97,7 @@ function normalizeSettings(value = {}) {
       fiFallback: value.fiFallback !== false,
     };
   return {
-    mode: ["off", "native", "rcas", "ravu"].includes(mode) ? mode : DEFAULT_SETTINGS.mode,
+    mode: ["off", "native", "rcas", "ravu", "artcnn"].includes(mode) ? mode : DEFAULT_SETTINGS.mode,
     strength: Number.isFinite(strength)
       ? Math.min(100, Math.max(0, Math.round(strength)))
       : DEFAULT_SETTINGS.strength,
@@ -138,9 +138,9 @@ function bypassThresholdPx(value, screenHeight = NaN) {
   return Number.isFinite(px) && px > 0 ? px : Infinity;
 }
 
-// Only the spatial upscalers (FSR1/RAVU) are bypassed; Off/Native unchanged.
+// Only the spatial upscalers (FSR1/RAVU/ArtCNN) are bypassed; Off/Native unchanged.
 function sourceShouldBypass(mode, videoHeight, thresholdPx) {
-  return (mode === "rcas" || mode === "ravu") &&
+  return (mode === "rcas" || mode === "ravu" || mode === "artcnn") &&
     videoHeight > 0 && videoHeight >= thresholdPx;
 }
 
@@ -437,6 +437,11 @@ let ravuShadersPromise = null, ravuShaderError = "";
 let ravuRetryPromise = null, ravuPendingCaptureVideo = null;
 let ravuRetryGeneration = 0;
 let ravuFloatTarget = false, ravuFloatChecked = false;
+// ArtCNN C4F16 (mode "artcnn") reuses RAVU's packed 2x luma target, compose
+// and RCAS stages; wherever RAVU is selected, ArtCNN takes the same path.
+let artcnnPrograms = null, artcnnContext = null, artcnnPromise = null, artcnnError = "";
+let artcnnWeights = null, artcnnWeightsPromise = null;
+let artcnnSets = null, artcnnWidth = 0, artcnnHeight = 0;
 let textureWidth = 0, textureHeight = 0;
 // Exact-size spatial targets retain their sampling coordinates and quality.
 const spatialTextures = new Map(), spatialActive = new Map();
@@ -686,6 +691,7 @@ function updateCanvasVisibility() {
 
 function modeDisplayName(mode) {
   if (mode === "ravu") return "RAVU";
+  if (mode === "artcnn") return "ArtCNN";
   if (mode === "rcas") return "FSR1";
   if (mode === "native") return "Native";
   return "Disabled";
@@ -1299,7 +1305,9 @@ function fiWarmGpu() {
         if (engine.backend === "webgpu" && typeof VENeuralCompositor !== "undefined" && (engine.externalSource || engine.videoSnapshot)) {
           try {
             if (!ravuLutData) await loadRavuLut();
-            if (ravuLutData) await engine.prepareCompositor(canvas, ravuLutData, controller.signal);
+            // ArtCNN weights are optional here; without them the compositor offers RAVU.
+            const artcnnData = settings.mode === "artcnn" ? await loadArtcnnWeights().catch(() => null) : null;
+            if (ravuLutData) await engine.prepareCompositor(canvas, ravuLutData, controller.signal, artcnnData);
           } catch (error) {
             await engine.destroy();
             if (controller.signal.aborted || error.name === "AbortError") throw error;
@@ -2246,6 +2254,8 @@ function createOverlay() {
   }
   timerExt = gl.getExtension("EXT_disjoint_timer_query_webgl2");
   timerExtChecked = true;
+  // ArtCNN objects belong to the previous context, if any.
+  artcnnSets = null; artcnnWidth = artcnnHeight = 0;
   program = rcasProgram = null;
   overlayNeedsFirstFrame = true;
   status = "preparing";
@@ -2504,6 +2514,123 @@ function loadRavuLut() {
       return false;
     });
   return ravuLutPromise;
+}
+
+function loadArtcnnWeights() {
+  if (artcnnWeights) return Promise.resolve(artcnnWeights);
+  artcnnWeightsPromise ||= fetch(ext.runtime.getURL("third_party/artcnn/artcnn-c4f16.bin"))
+    .then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.arrayBuffer();
+    })
+    .then((buffer) => {
+      if (buffer.byteLength !== 3193 * 16) throw new Error("unexpected ArtCNN weight size");
+      return (artcnnWeights = new Float32Array(buffer));
+    })
+    .finally(() => { artcnnWeightsPromise = null; });
+  return artcnnWeightsPromise;
+}
+
+// Best effort: if ArtCNN cannot run here (no RGBA16F/MRT targets, compile
+// failure), the RAVU path keeps rendering and the pipeline label says so.
+function loadArtcnnAssets() {
+  if (artcnnPrograms && artcnnContext === gl) return Promise.resolve(true);
+  if (artcnnPromise) return artcnnPromise;
+  const context = gl;
+  artcnnPromise = (async () => {
+    if (!ravuFloatChecked) {
+      ravuFloatTarget = Boolean(gl.getExtension("EXT_color_buffer_float")); ravuFloatChecked = true;
+    }
+    if (!ravuFloatTarget || gl.getParameter(gl.MAX_DRAW_BUFFERS) < 4) throw new Error("RGBA16F multiple render targets unavailable");
+    if (typeof __fvArtcnn === "undefined") throw new Error("shader generator missing");
+    const weights = await loadArtcnnWeights(), programs = [];
+    try {
+      for (let layer = 0; layer < __fvArtcnn.layers.length; layer++) {
+        await new Promise(resolve => setTimeout(resolve, 16));
+        if (context !== gl || context.isContextLost()) throw new Error("Spatial shader context changed.");
+        programs.push(await linkProgramCooperatively(VERT_PLAIN, __fvArtcnn.fragment(layer, weights)));
+      }
+    } catch (error) {
+      for (const linked of programs) context.deleteProgram(linked);
+      throw error;
+    }
+    for (const linked of programs) {
+      gl.useProgram(linked);
+      gl.uniform1i(gl.getUniformLocation(linked, "u_source"), 0);
+      for (let g = 0; g < 4; g++) gl.uniform1i(gl.getUniformLocation(linked, "u_feature" + g), 1 + g);
+    }
+    artcnnPrograms = programs; artcnnContext = context; artcnnError = "";
+    return true;
+  })().catch((error) => {
+    artcnnError = `ArtCNN: ${error.message || error}`;
+    log("ArtCNN unavailable; using RAVU-lite:", error);
+    return false;
+  }).finally(() => { artcnnPromise = null; });
+  return artcnnPromise;
+}
+
+function releaseArtcnnTargets() {
+  if (!artcnnSets) return;
+  for (const set of artcnnSets) {
+    for (const texture of set.textures) gl.deleteTexture(texture);
+    gl.deleteFramebuffer(set.framebuffer);
+  }
+  artcnnSets = null; artcnnWidth = artcnnHeight = 0;
+}
+
+// Two sets of four RGBA16F attachments hold the 16 feature channels.
+function ensureArtcnnTargets(width, height) {
+  if (artcnnSets && artcnnWidth === width && artcnnHeight === height) return true;
+  releaseArtcnnTargets();
+  const sets = [];
+  try {
+    for (let s = 0; s < 2; s++) {
+      const set = { textures: [], framebuffer: gl.createFramebuffer() };
+      sets.push(set);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, set.framebuffer);
+      for (let g = 0; g < 4; g++) {
+        const texture = gl.createTexture();
+        set.textures.push(texture);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + g, gl.TEXTURE_2D, texture, 0);
+      }
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2, gl.COLOR_ATTACHMENT3]);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error("Incomplete ArtCNN framebuffer");
+    }
+  } catch (error) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    artcnnSets = sets; releaseArtcnnTargets();
+    artcnnError = `ArtCNN: ${error.message || error}`;
+    return false;
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  artcnnSets = sets; artcnnWidth = width; artcnnHeight = height;
+  return true;
+}
+
+function drawArtcnn(sourceTex, width, height) {
+  for (let layer = 0; layer < artcnnPrograms.length; layer++) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, layer === artcnnPrograms.length - 1 ? ravuFramebuffer : artcnnSets[layer % 2].framebuffer);
+    gl.viewport(0, 0, width, height);
+    gl.useProgram(artcnnPrograms[layer]);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sourceTex);
+    const input = layer ? artcnnSets[(layer + 1) % 2].textures : null;
+    for (let g = 0; g < 4; g++) {
+      gl.activeTexture(gl.TEXTURE1 + g);
+      gl.bindTexture(gl.TEXTURE_2D, input ? input[g] : null);
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  for (let g = 0; g < 4; g++) {
+    gl.activeTexture(gl.TEXTURE1 + g);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
 }
 
 function loadRavuAssets() {
@@ -2872,10 +2999,11 @@ function fiLeaveDirectCompositor() {
 function fiDirectConfig() {
   if (!settings.fiInfra || !fiGpuEngine?.compositor?.ready || fiGpuEngine.destroyed || fiGpuEngine.lost) return null;
   const w = currentVideo.videoWidth, h = currentVideo.videoHeight;
-  const ravu = settings.mode === "ravu" && shouldUseRavu(w, h, canvas.width, canvas.height, settings.quality);
+  const ravu = (settings.mode === "ravu" || settings.mode === "artcnn") && shouldUseRavu(w, h, canvas.width, canvas.height, settings.quality);
+  const artcnn = ravu && settings.mode === "artcnn" && fiGpuEngine.compositor.supportedAlgorithms?.includes("artcnn");
   // FSR enlargement continues through its existing EASU implementation.
   if (!ravu && settings.mode !== "native" && (canvas.width > w || canvas.height > h)) return null;
-  const config = {algorithm:ravu ? "ravu" : settings.mode === "native" ? "native" : "rcas",
+  const config = {algorithm:artcnn ? "artcnn" : ravu ? "ravu" : settings.mode === "native" ? "native" : "rcas",
     strength:settings.mode === "native" ? 0 : adjustedRcasStrength(settings.strength / 100, Math.max(canvas.width / w, canvas.height / h)),
     compare:settings.compare, ...(settings.protectNoise ? {protectNoise:true} : {})};
   return fiGpuEngine.compositor.canRenderDimensions?.(w, h, canvas.width, canvas.height, config) ? config : null;
@@ -2940,7 +3068,7 @@ function fiDrawDirect(options, drawKind, cpuStart) {
     fiLeaveDirectCompositor(); fiUseClassicFallback(engine, error); return true;
   }
   if (!shown) return true;
-  activePipeline = (config.algorithm === "ravu" ? config.strength > 0 ? "RAVU-lite AR → RCAS" : "RAVU-lite AR" : config.algorithm === "native" ? "Native" : "RCAS") +
+  activePipeline = (config.algorithm === "artcnn" ? config.strength > 0 ? "ArtCNN C4F16 → RCAS" : "ArtCNN C4F16" : config.algorithm === "ravu" ? config.strength > 0 ? "RAVU-lite AR → RCAS" : "RAVU-lite AR" : config.algorithm === "native" ? "Native" : "RCAS") +
     (presentation === "mid" ? " · FI ifrnet" : presentation === "anchor" ? " · FI anchor" : "");
   fiLastPresentation = presentation;
   const cpuMs = cpuStart ? performance.now() - cpuStart : null;
@@ -2982,7 +3110,7 @@ function draw(options = {}) {
   if (drawKind === "redraw" &&
       (textureWidth !== currentVideo.videoWidth || textureHeight !== currentVideo.videoHeight)) return;
   if (fiDrawDirect(options, drawKind, cpuStart)) return;
-  if (settings.mode === "ravu" &&
+  if ((settings.mode === "ravu" || settings.mode === "artcnn") &&
       shouldUseRavu(
         currentVideo.videoWidth, currentVideo.videoHeight, canvas.width, canvas.height,
         settings.quality,
@@ -3008,10 +3136,10 @@ function draw(options = {}) {
             if (generation !== ravuRetryGeneration) return;
             const captureVideo = ravuPendingCaptureVideo;
             ravuPendingCaptureVideo = null;
-            if (ready && settings.mode === "ravu" && currentVideo) {
+            if (ready && (settings.mode === "ravu" || settings.mode === "artcnn") && currentVideo) {
               updateCanvasVisibility();
               draw({ newVideoFrame: captureVideo === currentVideo });
-            } else if (!ready && settings.mode === "ravu") {
+            } else if (!ready && (settings.mode === "ravu" || settings.mode === "artcnn")) {
               draw();
             }
           })
@@ -3157,8 +3285,14 @@ function draw(options = {}) {
   // upscaler VAO after all capture/synthesis paths, not only at draw entry.
   gl.bindVertexArray(vao);
 
-  if (settings.mode === "ravu" &&
+  if ((settings.mode === "ravu" || settings.mode === "artcnn") &&
       shouldUseRavu(srcW, srcH, canvas.width, canvas.height, settings.quality)) {
+    let artcnn = settings.mode === "artcnn" && artcnnContext === gl && Boolean(artcnnPrograms);
+    if (settings.mode === "artcnn" && !artcnn && !artcnnError && !artcnnPromise) {
+      // RAVU presents while ArtCNN compiles; the next frame switches over.
+      loadArtcnnAssets().then(ready => { if (ready && settings.mode === "artcnn" && currentVideo) draw(); });
+    }
+    if (!artcnn) releaseArtcnnTargets();
     const rcasStrength = adjustedRcasStrength(
       settings.strength / 100,
       Math.max(canvas.width / srcW, canvas.height / srcH),
@@ -3173,6 +3307,10 @@ function draw(options = {}) {
       ravuLutError = lastError;
       return;
     }
+    if (artcnn && (!ravuFloatTarget || !ensureArtcnnTargets(srcW, srcH))) artcnn = false;
+    if (artcnn) {
+      drawArtcnn(sourceTex, srcW, srcH);
+    } else {
     gl.bindFramebuffer(gl.FRAMEBUFFER, ravuClassifyFramebuffer);
     gl.viewport(0, 0, srcW, srcH);
     gl.useProgram(ravuClassifyProgram);
@@ -3190,6 +3328,7 @@ function draw(options = {}) {
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, ravuClassifyTexture);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, useRcas ? framebuffer : null);
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -3217,10 +3356,14 @@ function draw(options = {}) {
       );
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
-    activePipeline = useRcas
-      ? `RAVU-lite AR → RCAS${ravuFloatTarget ? "" : " (8-bit)"}`
-      : `RAVU-lite AR${ravuFloatTarget ? "" : " (8-bit)"}`;
+    activePipeline = artcnn
+      ? (useRcas ? "ArtCNN C4F16 → RCAS" : "ArtCNN C4F16")
+      : (useRcas
+        ? `RAVU-lite AR → RCAS${ravuFloatTarget ? "" : " (8-bit)"}`
+        : `RAVU-lite AR${ravuFloatTarget ? "" : " (8-bit)"}`) +
+        (settings.mode === "artcnn" ? (artcnnError ? " (ArtCNN unavailable)" : " (ArtCNN loading)") : "");
   } else if (settings.mode === "native") {
+    releaseArtcnnTargets();
     selectSpatialTargets(false, false);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -3235,6 +3378,7 @@ function draw(options = {}) {
     activePipeline = "Native";
   } else {
     const useEasu = canvas.width > srcW || canvas.height > srcH;
+    releaseArtcnnTargets();
     selectSpatialTargets(false, useEasu);
     const rcasStrength = adjustedRcasStrength(
       settings.strength / 100,
@@ -3278,8 +3422,8 @@ function draw(options = {}) {
         rcasStrength, settings.compare ? 1 : 0,
       );
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      activePipeline = settings.mode === "ravu"
-        ? "RCAS (RAVU skipped: economy profile + output ≤ source)"
+      activePipeline = (settings.mode === "ravu" || settings.mode === "artcnn")
+        ? `RCAS (${modeDisplayName(settings.mode)} skipped: economy profile + output ≤ source)`
         : "RCAS";
     }
   }
@@ -3896,6 +4040,7 @@ function applySettings(value) {
     settings.fiFallback !== previous.fiFallback;
 
   if (previous.mode === "ravu" && settings.mode !== "ravu") invalidateRavuRetry();
+  if (previous.mode === "artcnn" && settings.mode !== "ravu" && settings.mode !== "artcnn") invalidateRavuRetry();
 
   if (settings.mode === "off") {
     detachDiscoveryListeners();
@@ -4341,7 +4486,7 @@ function selfCheck() {
     throw new Error("selfCheck: draw kind classification failed");
   }
   const drawSrc = String(draw);
-  const ravuAssetGate = drawSrc.indexOf('if (settings.mode === "ravu" &&');
+  const ravuAssetGate = drawSrc.indexOf('if ((settings.mode === "ravu" || settings.mode === "artcnn") &&');
   const ravuAssetLoad = drawSrc.indexOf("loadRavuAssets()", ravuAssetGate);
   if (ravuAssetGate < 0 || ravuAssetLoad < 0 ||
       !drawSrc.slice(ravuAssetGate, ravuAssetLoad).includes("shouldUseRavu(")) {
