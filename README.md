@@ -2,7 +2,7 @@
 
 Make video look smoother and sharper directly in your browser. Video Enhancer can generate an intermediate frame between source frames for **up to 2× the displayed frame rate**, while local WebGL/WebGPU processing improves detail and perceived clarity.
 
-- **Sharper image:** choose Original, FSR1, or RAVU-lite with adjustable RCAS sharpening.
+- **Sharper image:** choose Original, FSR1, RAVU-lite, or ArtCNN (neural 2× luma, C4F16) with adjustable RCAS sharpening.
 - **Smoother motion:** GPU frame interpolation with a stable buffered presentation clock.
 - **Local and private:** frames stay in the browser; no video upload, telemetry, or remote processing.
 - **Simple:** install the extension, open a video, and enable the controls from the popup.

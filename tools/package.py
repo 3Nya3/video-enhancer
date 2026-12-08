@@ -15,7 +15,7 @@ IFRNET = ['neural/model-spec.js','neural/graph.js','neural/runtime.js','neural/w
           'neural/LICENSE-IFRNet.txt','neural/LICENSE-ncnn-port.txt','neural/MODEL-CARD.md',
           'models/ifrnet.bin']
 OPTIONAL = ['fi-neural-runtime.js','neural-model.js','fi-neural.js','models.html','models.js','models.css']
-BINARY_ALLOW = {'third_party/ravu-lite/ravu-lite-lut3.bin','models/ifrnet.bin'}
+BINARY_ALLOW = {'third_party/ravu-lite/ravu-lite-lut3.bin','third_party/artcnn/artcnn-c4f16.bin','models/ifrnet.bin'}
 STAMP = (2026,9,19,0,0,0)
 
 
@@ -39,7 +39,7 @@ def entries_for(browser: str, flavor: str) -> dict[str, bytes]:
     manifest=json.loads((ROOT/('manifest.json' if browser=='firefox' else 'manifest.chromium.json')).read_text())
     version=manifest['version']
     names=list(COMMON)+list(IFRNET)
-    for folder in ['_locales','icons','third_party/ravu-lite']:
+    for folder in ['_locales','icons','third_party/ravu-lite','third_party/artcnn']:
         names += [p.relative_to(ROOT).as_posix() for p in sorted((ROOT/folder).rglob('*')) if p.is_file()]
     if personal:
         names += OPTIONAL
@@ -87,6 +87,7 @@ def entries_for(browser: str, flavor: str) -> dict[str, bytes]:
     assert manifest['permissions']==['storage']
     assert all(n in contents for script in manifest['content_scripts'] for n in script['js'])
     assert len(contents['third_party/ravu-lite/ravu-lite-lut3.bin'])==59904
+    assert len(contents['third_party/artcnn/artcnn-c4f16.bin'])==51088
     assert len(contents['models/ifrnet.bin'])==5921992
     assert not any(n.endswith('.bin') and n not in BINARY_ALLOW for n in contents)
     if not personal:

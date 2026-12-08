@@ -43,6 +43,49 @@ luminance, and the original 2x selection pass is fused with arbitrary-ratio
 RGB recomposition. The unmodified trained LUT is distributed as
 third_party/ravu-lite/ravu-lite-lut3.bin.
 
+ArtCNN C4F16 from Artoriuz/ArtCNN
+Upstream commit: 0837e5326e710f49e2ab0a8d995da0708047442e (main, 2026-10-22;
+after tag v1.6.2)
+Source: https://github.com/Artoriuz/ArtCNN
+File: GLSL/ArtCNN_C4F16.glsl (git blob 4086dce92db6c1d9d81d3e396aa94d35a1e389a8,
+SHA-256 03d0b3d31cb82c898a94a46663021a3e8f02c5a21d69c5cfdf0208de4bfd453e)
+
+The network weights and mpv shader are MIT-licensed. The shader header reads
+"Copyright (c) 2024 Joao Chrisostomo, Kacper Michajłow"; the repository
+LICENSE is distributed unmodified as third_party/artcnn/LICENSE:
+
+MIT License
+
+Copyright (c) 2024 João Chrisóstomo
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The unmodified upstream shader is distributed as
+third_party/artcnn/ArtCNN_C4F16.glsl. tools/generate-artcnn-weights.py
+repacks its weights, unchanged, into third_party/artcnn/artcnn-c4f16.bin.
+Local modifications are in third_party/artcnn/artcnn-webgl2.js and
+neural/webgpu-compositor.js: the mpv compute hook was rewritten as WebGL2
+fragment passes and WGSL compute passes, luma is derived from RGB, edges
+are clamped, and the 2x output feeds the existing RAVU recomposition.
+
+-------------------------------------------------------------------------------
+
 IFRNet-S neural interpolation (bundled)
 Runtime implementation in neural/ with WebGPU and WebGL2 inference engines.
 Reference implementation: https://github.com/ltkong218/IFRNet (MIT)
