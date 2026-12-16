@@ -4,7 +4,7 @@ const extract=name=>{const start=source.indexOf('function '+name+'(');const end=
 const code=['fiWarmGpu','fiResizeIfrGpu','fiReleaseGpu','fiUseClassicFallback'].map(extract).join('\n');
 const prelude=`
 let settings={fiInfra:true,fiEngine:'neural',fiProfile:'balanced',mode:'native'};
-let gl={},currentVideo={videoWidth:1280,videoHeight:720},fiAnalyticStep=0;
+let gl={},currentVideo={videoWidth:1280,videoHeight:720},fiAnalyticStep=0,fiIfrStep=0;
 let fiGpuInit=null,fiGpuEngine=null,fiGpuState='idle',fiGpuGeneration=0,fiNeuralFailure='',fiWebGpuFailure='',fiGpuError='';
 let fiGpuController=null,fiGpuInitSize=null,feedSessionId=1;
 let fiBufferedEpoch=0,fiHasHistory=false;const fiBufferedPairs=new Map();

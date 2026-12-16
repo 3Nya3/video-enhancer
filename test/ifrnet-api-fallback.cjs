@@ -8,7 +8,7 @@ const production=['fiWarmGpu','fiResizeIfrGpu','fiReleaseGpu','fiUseClassicFallb
 const setup=`
  let settings={fiInfra:true,fiEngine:'ifrnet',fiProfile:'quality',mode:'native'},gl={},currentVideo={videoWidth:1280,videoHeight:720};
  let fiGpuInit=null,fiGpuEngine=null,fiGpuState='idle',fiGpuGeneration=0,fiNeuralFailure='',fiWebGpuFailure='',fiGpuError='';
- let fiGpuController=null,fiGpuInitSize=null,fiAnalyticStep=0,feedSessionId=1,stopped=false;
+ let fiGpuController=null,fiGpuInitSize=null,fiAnalyticStep=0,fiIfrStep=0,feedSessionId=1,stopped=false;
  let fiBufferedEpoch=0,fiHasHistory=false;const fiBufferedPairs=new Map();
  let fiDisplayRaf=null,fiNeuralResult=null,fiNeuralTarget=null,fiGpuReadySerial=-1,fiGpuBusy=false,fiMethod='skip',fiSkipReason='';
  const fiMeasureDisplay=()=>{},cancelFiMid=()=>{},cancelAnimationFrame=()=>{},log=()=>{};
