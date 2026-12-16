@@ -293,8 +293,8 @@ class Runtime {
   this.check(signal);
   await this.drain(true,true);this.check(signal);
  }
- resize(width,height,profile='balanced',signal=null){
-  const dimensions=S.dimensions(width,height,profile);this.reset();this.diagnostics.resizes++;
+ resize(width,height,profile='balanced',signal=null,step=0){
+  const dimensions=S.dimensions(width,height,profile,step);this.reset();this.diagnostics.resizes++;
   const task=(this.resizing||this.idle).catch(()=>{}).then(async()=>{
    await this.idle;this.check(signal);await this.prepare(dimensions,signal);await this.preparePresentation(width,height,signal);this.check(signal);return this;
   });

@@ -8,7 +8,7 @@ vm.runInContext(`
  let currentVideo={playbackRate:1},feedSessionId=1,fiPairSerial=1,fiPairAnchorTime=1000;
  let fiHasPrev=true,fiPairDiscontinuous=false,fiGpuBusy=false,fiDisplayPeriod=1000/60,fiDisplayReference=1000,fiDisplayLeadMs=0,fiDisplayCallbackDelayMs=0;
  let fiNeuralResult=null,fiNeuralTarget=null,fiMethod='skip',fiGpuElapsedMs=0,fiGpuReadySerial=-1,fiSkipReason='';
- let fiLatencyActive=true;const scheduled=[];
+ let fiLatencyActive=true,fiGpuState='ready';const scheduled=[];
  let fiBufferedMode=false,fiBufferedEpoch=0;const fiBufferedPairs=new Map(),fiBufferedTextures=[];
  const fiScheduleMidFrame=(serial,metadata)=>scheduled.push({serial,anchor:metadata.expectedDisplayTime});
  let lastVideoFrameDurationMs=1000/24,metricReport={videoFps:24},settings={fiInfra:true,fiBlockMatch:true,fiSceneCut:true};
@@ -16,7 +16,7 @@ vm.runInContext(`
  let lastOptions;
  const fiGpuEngine={stats:{ms:0,completed:0,late:0},estimate:(a,b,serial,phase,options)=>{lastOptions=options;return new Promise(resolve=>jobs.push(resolve));}};
  const isCurrentFeedSession=(v,id)=>v===currentVideo&&id===feedSessionId,canRender=()=>true;
- const fiUseClassicFallback=()=>{throw new Error('Unexpected fallback');};
+ const fiUseClassicFallback=()=>{throw new Error('Unexpected fallback');},fiNoteIfrMiss=()=>{};
  ${source.slice(start,end)}
  globalThis.request=fiRequestIfrPair;
  globalThis.resolveJob=(i,result)=>jobs[i](result);
@@ -152,4 +152,32 @@ const tick=()=>new Promise(r=>setImmediate(r));
  console.log('PASS: IFRNet controller reports slot/busy/late states and resumes with correct single-flight ownership');
  console.log('PASS: IFRNet startup avoids unused CPU analysis/shaders; classic and Personal paths preserve required checks');
  console.log('PASS: IFRNet cold/resize/loss preparation skips uploads, resets stale buffered state, then seeds pairs when ready');
+
+ const miss=vm.createContext({});
+ vm.runInContext(`
+  let t=0;const performance={now:()=>t},log=()=>{},actions=[];
+  ${source.match(/const FI_IFR_MISS_WINDOW_MS[^\n]*\n/)[0]}${source.match(/const FI_IFR_SLOW_REASON[^\n]*\n/)[0]}
+  let fiIfrStep=0,fiNeuralFailure='',fiSkipReason='',fiGpuState='ready',settings={fiProfile:'balanced'};
+  const engine={sourceW:1920,sourceH:1080};let fiGpuEngine=engine;
+  const fiResizeIfrGpu=(w,h)=>{actions.push('resize'+fiIfrStep);engine.missTimes=engine.adaptiveSince=null;};
+  const fiReleaseGpu=()=>{actions.push('release');fiGpuEngine=null;},fiWarmGpu=()=>actions.push('warm');
+  ${source.slice(source.indexOf('function fiNoteIfrMiss('),source.indexOf('\nfunction ',source.indexOf('function fiNoteIfrMiss(')+1))}
+  globalThis.missAt=times=>{for(const time of times){t=time;fiNoteIfrMiss(engine);}};
+  globalThis.missState=()=>JSON.stringify({step:fiIfrStep,failure:fiNeuralFailure,actions});
+ `,miss);
+ const missState=()=>JSON.parse(miss.missState());
+ const burst=(from,count,gap)=>Array.from({length:count},(_,i)=>from+i*gap);
+ miss.missAt([0,...burst(1600,7,100)]);
+ assert.deepEqual(missState().actions,[],'warm-up misses and a short stutter do not reduce the model');
+ miss.missAt(burst(5000,7,600));
+ assert.deepEqual(missState().actions,[],'misses spread beyond the window do not accumulate');
+ miss.missAt([9000,...burst(10600,8,100)]);
+ assert.equal(missState().step,1);assert.deepEqual(missState().actions,['resize1'],'sustained misses step down once');
+ miss.missAt([20000,...burst(21600,8,100)]);
+ assert.deepEqual(missState().actions,['resize1','resize2']);
+ assert.equal(missState().step,2,'balanced profile stops at its smallest size');
+ miss.missAt([40000,...burst(41600,8,100)]);
+ assert.deepEqual(missState().actions,['resize1','resize2','release','warm']);
+ assert.match(missState().failure,/too slow on this device; switched to Analytic Flow/,'persistent misses at the smallest size fall back to Analytic Flow');
+ console.log('PASS: IFRNet adaptive model size ignores warm-up and brief stutters, steps down on sustained misses, then falls back to Analytic Flow');
 })().catch(e=>{console.error(e);process.exitCode=1;});

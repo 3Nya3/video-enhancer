@@ -169,7 +169,8 @@ function interpolationSummary(state) {
   if (mids > 0) {
     const title = ["ifrnet","neural"].includes(fi.actualEngine) ? `${name} active` :
       fi.actualEngine === "analytic" ? "Analytic interpolation active" : "Interpolation active";
-    return result("ok",title,`${fixed(mids)} interpolated frames/s rendered. ${number(fi.presentationDelayMs) > 0 ? milliseconds(fi.presentationDelayMs) + " presentation delay." : ""}`.trim());
+    const reduced = fi.actualEngine === "ifrnet" && number(fi.neural?.step) > 0 ? "Reduced neural model size to keep up." : "";
+    return result("ok",title,`${fixed(mids)} interpolated frames/s rendered. ${[number(fi.presentationDelayMs) > 0 ? milliseconds(fi.presentationDelayMs) + " presentation delay." : "",reduced].filter(Boolean).join(" ")}`.trim());
   }
   if (backend === "initializing" || backend === "preparing") {
     return result("warn",`Preparing ${name}`,"Preparing the local motion engine. No interpolated frames have been rendered yet.");
@@ -178,7 +179,8 @@ function interpolationSummary(state) {
     const run = fi.neural?.lastRun;
     const cancelled = (run && !run.completed && run.reason === "deadline" && number(run.ageMs,Infinity) < 1500) ||
       (finite(fi.neural?.deadlineAgeMs) && number(fi.neural.deadlineAgeMs) < 1500);
-    if (cancelled) return result("warn","Neural work exceeded the frame budget","Late neural work was stopped to preserve source playback. The selected model quality is unchanged.");
+    if (cancelled) return result("warn","Neural work exceeded the frame budget","Late neural work was stopped to preserve source playback. " +
+      (number(fi.neural?.step) > 0 ? "Reduced neural model size to keep up." : "Model size is reduced automatically if this continues."));
     if (number(fi.frameIntervalMs) > 0 && number(fi.computeMs) >= number(fi.frameIntervalMs)) {
       return result("warn","Neural inference is behind playback","No interpolated frames were rendered in the last measurement window.");
     }

@@ -42,7 +42,7 @@ function harness(){
   const fiDisplayCallbackDelays=[];
   const fiWarmGpu=()=>{},fiUpdateLumaSample=()=>{throw new Error('IFRNet must not read CPU luma');};
   const fiScheduleMidFrame=()=>{throw new Error('Buffered jobs use their own presentation scheduler');};
-  const fiUseClassicFallback=(_engine,error)=>{throw error;};
+  const fiUseClassicFallback=(_engine,error)=>{throw error;},fiNoteIfrMiss=()=>{};
   const fiEnsureOut=(w,h)=>{fiOutTexture.width=w;fiOutTexture.height=h;return w>0&&h>0;};
   const fiCopyTexture=(src,dst,w,h)=>{dst.pixel=src.pixel;dst.width=w;dst.height=h;};
   const engine={kind:'ifrnet',busy:false,stats:{ms:0,completed:0,late:0},lastRun:null,

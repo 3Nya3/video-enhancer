@@ -561,6 +561,10 @@ let fiNeuralFailure = "";
 let fiWebGpuFailure = "";
 let fiAnalyticStep = 0, fiAnalyticSlow = 0;
 let fiAnalyticLate = 0, fiAnalyticRetryAt = 0;
+// IFRNet adaptive model size: step indexes VENeuralSpec.dimensions caps.
+let fiIfrStep = 0;
+const FI_IFR_MISS_WINDOW_MS = 3000, FI_IFR_MISS_LIMIT = 8, FI_IFR_GRACE_MS = 1500;
+const FI_IFR_SLOW_REASON = "Neural interpolation was too slow on this device; switched to Analytic Flow.";
 let fiNeuralResult = null, fiNeuralTarget = null;
 let fiBufferedMode = false, fiBufferedEpoch = 0, fiHasHistory = false;
 let fiHistoryTexture = null, fiBufferedW = 0, fiBufferedH = 0;
@@ -1259,7 +1263,7 @@ function fiWarmGpu() {
   }
   if (fiGpuEngine && !fiGpuEngine.lost) {
     if (fiGpuEngine.kind === "ifrnet" && typeof fiGpuEngine.resize === "function" &&
-        (fiGpuEngine.sourceW !== width || fiGpuEngine.sourceH !== height)) {
+        (fiGpuEngine.sourceW !== width || fiGpuEngine.sourceH !== height || (fiGpuEngine.step || 0) !== fiIfrStep)) {
       fiResizeIfrGpu(width,height);
       return;
     }
@@ -1270,7 +1274,7 @@ function fiWarmGpu() {
   if (settings.fiEngine !== "classic" && (!gl || !currentVideo?.videoWidth)) return;
   const generation = fiGpuGeneration;
   const requested = settings.fiEngine;
-  const profile = settings.fiProfile;
+  const profile = settings.fiProfile, step = fiIfrStep;
   const controller = new AbortController();
   fiGpuController = controller;
   fiGpuInitSize = {width,height};
@@ -1288,14 +1292,14 @@ function fiWarmGpu() {
         if (generation !== fiGpuGeneration || controller.signal.aborted || !gl || !currentVideo?.videoWidth) return null;
         let engine = null;
         if (!fiWebGpuFailure && typeof VENeuralWebGPU !== "undefined" && globalThis.navigator?.gpu) {
-          try { engine = await VENeuralWebGPU.create(gl, bytes, width, height, profile, 0, controller.signal, {captureMode:"snapshot",filteredSources:true,genericConcat:true,genericFlow:true,stagedStorage:true}); }
+          try { engine = await VENeuralWebGPU.create(gl, bytes, width, height, profile, step, controller.signal, {captureMode:"snapshot",filteredSources:true,genericConcat:true,genericFlow:true,stagedStorage:true}); }
           catch (error) {
             if (controller.signal.aborted || error.name === "AbortError") throw error;
             if (generation === fiGpuGeneration) fiWebGpuFailure = String(error.message || error);
             log("IFRNet WebGPU unavailable; using WebGL2:", String(error.message || error));
           }
         }
-        if (!engine) engine = await VENeuralRuntime.create(gl, bytes, width, height, profile, 0, controller.signal);
+        if (!engine) engine = await VENeuralRuntime.create(gl, bytes, width, height, profile, step, controller.signal);
         if (engine.backend === "webgpu" && typeof VENeuralCompositor !== "undefined" && (engine.externalSource || engine.videoSnapshot)) {
           try {
             if (!ravuLutData) await loadRavuLut();
@@ -1304,10 +1308,10 @@ function fiWarmGpu() {
             await engine.destroy();
             if (controller.signal.aborted || error.name === "AbortError") throw error;
             if (generation === fiGpuGeneration) fiWebGpuFailure = String(error.message || error);
-            engine = await VENeuralRuntime.create(gl, bytes, width, height, profile, 0, controller.signal);
+            engine = await VENeuralRuntime.create(gl, bytes, width, height, profile, step, controller.signal);
           }
         }
-        engine.kind = "ifrnet"; engine.sourceW = width; engine.sourceH = height;
+        engine.kind = "ifrnet"; engine.sourceW = width; engine.sourceH = height; engine.step = step;
         engine.whenLost ||= new Promise(() => {}); engine.stats = {completed:0,late:0,ms:0};
         if (engine.backend !== "webgpu") engine.modelSize = {width:engine.dimensions.activeW,height:engine.dimensions.activeH};
         return engine;
@@ -1357,13 +1361,13 @@ function fiWarmGpu() {
 }
 
 function fiResizeIfrGpu(width,height) {
-  const engine=fiGpuEngine,generation=fiGpuGeneration,profile=settings.fiProfile;
+  const engine=fiGpuEngine,generation=fiGpuGeneration,profile=settings.fiProfile,step=fiIfrStep;
   const controller=new AbortController();
   fiGpuController=controller;fiGpuInitSize={width,height};fiGpuState="initializing";
   fiGpuReadySerial=-1;fiNeuralResult=fiNeuralTarget=null;cancelFiMid();
-  fiGpuInit=engine.resize(width,height,profile,controller.signal).then(()=>{
+  fiGpuInit=engine.resize(width,height,profile,controller.signal,step).then(()=>{
     if(generation!==fiGpuGeneration||fiGpuEngine!==engine||controller.signal.aborted)return;
-    engine.sourceW=width;engine.sourceH=height;
+    engine.sourceW=width;engine.sourceH=height;engine.step=step;engine.missTimes=engine.adaptiveSince=null;
     if(engine.backend!=="webgpu")engine.modelSize={width:engine.dimensions.activeW,height:engine.dimensions.activeH};
     fiGpuState="ready";fiGpuError="";
   }).catch(error=>{
@@ -1376,7 +1380,7 @@ function fiResizeIfrGpu(width,height) {
       fiGpuState="idle";
       // prepare() may have activated a shape before the abort was observed.
       // Force reactivation even for an A -> B -> A return to the old size.
-      engine.sourceW=engine.sourceH=0;
+      engine.sourceW=engine.sourceH=0;engine.step=-1;
     }
     if(settings.fiInfra&&!stopped&&(controller.signal.aborted||
         currentVideo?.videoWidth!==width||currentVideo?.videoHeight!==height))fiWarmGpu();
@@ -1416,7 +1420,7 @@ function fiReleaseGpu(clearNeuralFailure = true) {
   fiGpuState = "idle";
   fiGpuBusy = false;
   fiMethod = "skip";
-  if (clearNeuralFailure) { fiNeuralFailure = ""; fiWebGpuFailure = ""; }
+  if (clearNeuralFailure) { fiNeuralFailure = ""; fiWebGpuFailure = ""; fiIfrStep = 0; }
   if (engine) engine.destroy();
 }
 
@@ -1494,6 +1498,28 @@ function fiRequestAnalyticPair() {
   return true;
 }
 
+// Mirrors the Analytic degrade: sustained deadline misses (not one stutter)
+// shrink the IFRNet inference size between pairs; at the smallest size the
+// existing fallback moves playback to Analytic Flow.
+function fiNoteIfrMiss(engine) {
+  const now=performance.now();
+  if(fiGpuEngine!==engine||fiGpuState!=="ready")return;
+  // Shape warm-up after creation or a resize is not evidence of slowness.
+  engine.adaptiveSince??=now;
+  if(now-engine.adaptiveSince<FI_IFR_GRACE_MS)return;
+  engine.missTimes=(engine.missTimes||[]).filter(time=>now-time<FI_IFR_MISS_WINDOW_MS);
+  engine.missTimes.push(now);
+  if(engine.missTimes.length<FI_IFR_MISS_LIMIT)return;
+  if(fiIfrStep<(settings.fiProfile==="quality"?3:2)){
+    fiIfrStep++;log("IFRNet missing deadlines; reducing model size step to",fiIfrStep);
+    fiResizeIfrGpu(engine.sourceW,engine.sourceH);return;
+  }
+  fiNeuralFailure=FI_IFR_SLOW_REASON;
+  fiReleaseGpu(false);
+  fiSkipReason=FI_IFR_SLOW_REASON;
+  fiWarmGpu();
+}
+
 function fiRequestIfrPair() {
   const engine=fiGpuEngine,serial=fiPairSerial,video=currentVideo,
     session=typeof feedSessionId === "number" ? feedSessionId : 0;
@@ -1567,6 +1593,7 @@ function fiRequestIfrPair() {
         // evidence of slower inference. Pushing it later can lose a ready frame
         // to the next source capture without adding any usable refresh.
         timing.deadlineMisses=deadlineBudget>=estimate?Math.min(2,timing.deadlineMisses+1):0;
+        if(deadlineBudget>=estimate)fiNoteIfrMiss(engine);
       }
       if(serial===fiPairSerial){fiMethod="skip";fiSkipReason=engine.lastRun?.reason==='deadline'?
         "Neural work stopped at its display deadline; preserving source playback.":"The neural pair was replaced before completion; preserving source playback.";}
@@ -1583,7 +1610,7 @@ function fiRequestIfrPair() {
     // that same prediction instead of copying again after CPU notification.
     if(submitted)return;
     if(!valid()||performance.now()>slot.deadline){
-      engine.stats.late++;
+      engine.stats.late++;fiNoteIfrMiss(engine);
       if(serial===fiPairSerial){fiMethod="skip";fiSkipReason=`Neural result arrived after its display slot (${fiGpuElapsedMs.toFixed(1)} ms compute; ${duration.toFixed(1)} ms source interval).`;}
       return;
     }
@@ -1607,7 +1634,7 @@ function fiRequestIfrPair() {
     fiGpuBusy=false;
     // A source callback may have arrived while the previous final fence was
     // draining. Give that adjacent pair one chance to reuse its ready encoder.
-    if(fiPairSerial===serial+1&&engine.lastRun?.cachedEncoder&&cacheValid()&&fiRequestIfrPair()&&fiLatencyActive&&!buffered){
+    if(fiGpuState==="ready"&&fiPairSerial===serial+1&&engine.lastRun?.cachedEncoder&&cacheValid()&&fiRequestIfrPair()&&fiLatencyActive&&!buffered){
       fiScheduleMidFrame(fiPairSerial,{expectedDisplayTime:fiPairAnchorTime});
     }
   });return true;
@@ -3831,6 +3858,7 @@ function rescan() {
       stableWindows = 0;
     }
     currentVideo = next;
+    fiIfrStep = 0;
     blockedVideo = null;
     useAnimationFallback = false;
     status = "idle";
@@ -3877,7 +3905,7 @@ function applySettings(value) {
   settings = normalizeSettings(value);
   const engineChanged = settings.fiEngine !== previous.fiEngine ||
     settings.fiProfile !== previous.fiProfile || settings.fiNeuralRevision !== previous.fiNeuralRevision || settings.fiModelRevision !== previous.fiModelRevision;
-  if (engineChanged) {fiAnalyticStep=0;fiAnalyticSlow=0;fiAnalyticRetryAt=0;globalThis.VENeuralClient?.clear();}
+  if (engineChanged) {fiAnalyticStep=0;fiAnalyticSlow=0;fiAnalyticRetryAt=0;fiIfrStep=0;globalThis.VENeuralClient?.clear();}
   if ((!settings.fiInfra && previous.fiInfra) || engineChanged) fiReleaseGpu();
   const modeChanged = settings.mode !== previous.mode;
   const qualityChanged = settings.quality !== previous.quality;
@@ -4016,7 +4044,7 @@ function snapshot() {
       profile: settings.fiProfile,
       edition: globalThis.VE_BUILD?.flavor || "personal",
       analytic: fiGpuEngine?.kind === "analytic" ? {...fiGpuEngine.stats, late:fiAnalyticLate, step:fiAnalyticStep, cooldownMs:Math.max(0,fiAnalyticRetryAt-now)} : null,
-      neural: ["neural","ifrnet"].includes(fiGpuEngine?.kind) ? { ...fiGpuEngine.stats, modelSize: fiGpuEngine.modelSize, debug: settings.fiDebug,
+      neural: ["neural","ifrnet"].includes(fiGpuEngine?.kind) ? { ...fiGpuEngine.stats, modelSize: fiGpuEngine.modelSize, debug: settings.fiDebug, step: fiGpuEngine.step || 0,
         ...(fiGpuEngine.kind==="ifrnet"?{cancelled:fiGpuEngine.diagnostics.cancelledPairs,
           captureMode:fiGpuEngine.captureMode,videoSnapshots:fiGpuEngine.diagnostics.videoSnapshots,
           videoSnapshotFallbacks:fiGpuEngine.diagnostics.videoSnapshotFallbacks,

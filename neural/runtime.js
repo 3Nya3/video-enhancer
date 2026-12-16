@@ -160,8 +160,8 @@ class Runtime {
    this.shapes.set(key,state);this.activate(state,d);this.diagnostics.shapeBuilds++;this.trimPrograms();
   }catch(e){this.dropShape(state);this.trimPrograms();throw e;}
  }
- resize(width,height,profile='balanced',signal=null){
-  const d=S.dimensions(width,height,profile);
+ resize(width,height,profile='balanced',signal=null,step=0){
+  const d=S.dimensions(width,height,profile,step);
   this.reset();this.diagnostics.resizes++;
   const task=(this.resizing||this.idle).catch(()=>{}).then(async()=>{
    await this.idle;this.check(signal);await this.prepare(d,signal);return this;
