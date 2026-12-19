@@ -34,7 +34,7 @@ const facade={...vm,runInContext(code,context,...options){
   engine.presentPrediction=(texture,config,anchor,video)=>{if(fail)throw new Error('injected direct failure');directCalls.push({kind:'mid',texture,config,anchor,token:video.token,shown:show});return show;};
   const syncLayout=()=>{},canShowOverlayFrame=()=>canRender()&&status==='ok';
   const updateCanvasDataset=(...args)=>datasets.push(args);
-  ${['frameDrawKind','adjustedRcasStrength','shouldUseRavu','fiLeaveDirectCompositor','fiDirectConfig','fiDrawDirect','recordDraw','updateCanvasVisibility','fiMidBudgetMs','fiShouldPresentMid'].map(extract).join('\n')}
+  ${['frameDrawKind','adjustedRcasStrength','pictureAdjust','shouldUseRavu','fiLeaveDirectCompositor','fiDirectConfig','fiDrawDirect','recordDraw','updateCanvasVisibility','fiMidBudgetMs','fiShouldPresentMid'].map(extract).join('\n')}
   draw=(${extract('draw')});
   Object.assign(api,{
    captureDirect(token,time,w=80,h=48){now=time;currentVideo.token=token;currentVideo.videoWidth=w;currentVideo.videoHeight=h;
