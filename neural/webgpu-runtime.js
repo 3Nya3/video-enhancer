@@ -362,10 +362,14 @@ class Runtime {
   // decoder/source transition and must not serve as a persistent snapshot.
   return this.externalSource?this.device.importExternalTexture({source:source.frame,colorSpace:'srgb'}):source.texture;
  }
- async prepareCompositor(canvas,lut,signal=null){
+ async prepareCompositor(canvas,lut,signal=null,artcnn=null){
   if(!root.VENeuralCompositor||!(this.externalSource||this.videoSnapshot))return false;
   this.check(signal);
-  const compositor=await root.VENeuralCompositor.create(this.device,canvas,{captureMode:'external',lut,waitForCompletion:()=>this.waitForCompletion()});
+  const options={captureMode:'external',lut,waitForCompletion:()=>this.waitForCompletion()};
+  let compositor;
+  // ArtCNN is optional: if its pipelines cannot be built, keep the RAVU compositor.
+  if(artcnn){try{compositor=await root.VENeuralCompositor.create(this.device,canvas,{...options,artcnn});}catch(error){if(signal?.aborted||error?.name==='AbortError')throw error;}}
+  compositor||=await root.VENeuralCompositor.create(this.device,canvas,options);
   try{this.check(signal);}catch(error){await compositor.destroy();throw error;}
   this.compositor=compositor;return true;
  }

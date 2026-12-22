@@ -3,7 +3,7 @@
     "message": "Video Enhancer"
   },
   "extensionDescription": {
-    "message": "Up to 2× smoother motion and sharper video using local GPU interpolation, FSR1, RAVU-lite and RCAS enhancement."
+    "message": "Up to 2× smoother motion and sharper video using local GPU interpolation, FSR1, RAVU-lite, ArtCNN and RCAS enhancement."
   },
   "statusChecking": {
     "message": "Checking…"
@@ -69,7 +69,7 @@
     "message": "Experimental smoothing"
   },
   "fiIntro": {
-    "message": "Lab: creates one midpoint per pair (up to 2×). Works with FSR1/RAVU, but RAVU can be expensive."
+    "message": "Lab: creates one midpoint per pair (up to 2×). Works with FSR1/RAVU/ArtCNN, but RAVU and ArtCNN can be expensive."
   },
   "disabled": {
     "message": "Disabled"

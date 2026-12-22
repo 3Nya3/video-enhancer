@@ -164,7 +164,7 @@ const consider=()=>{
 const configure=settings=>{
  // Spatial-only pages can discover their adapter before decoded playback.
  // Device allocation and calibration still require requested interpolation.
- enabled=['native','rcas','ravu'].includes(settings.mode)&&(!settings.fiEngine||settings.fiEngine==='ifrnet');
+ enabled=['native','rcas','ravu','artcnn'].includes(settings.mode)&&(!settings.fiEngine||settings.fiEngine==='ifrnet');
  allowLivePreparation=Boolean(settings.fiInfra);
  consider();
  if(enabled&&!started&&!observer&&!document.querySelector('video')&&typeof MutationObserver!=='undefined'){
