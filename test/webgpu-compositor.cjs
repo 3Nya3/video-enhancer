@@ -87,6 +87,10 @@ function expectedHalfLut(values){const bits=new Uint32Array(values.buffer,values
  assert.equal(c.output.format,'rgba8unorm');assert.ok(c.output.usage&GPUTextureUsage.COPY_SRC);assert.ok(c.output.usage&GPUTextureUsage.TEXTURE_BINDING);
  assert.equal(command.stages[1].group.entries[1].resource.frame,'retained','external source is bound directly');
  const uniforms=new DataView(device.writes.at(-1).buffer);assert.equal(uniforms.getFloat32(16,true),Math.fround(.6));assert.equal(uniforms.getUint32(20,true),1);assert.equal(uniforms.getUint32(24,true),9);
+ assert.deepEqual([32,36,40,44].map(offset=>uniforms.getFloat32(offset,true)),[0,1,1,1],'picture controls default to identity');
+ assert.equal(c.render({texture:input},64,32,{algorithm:'rcas',strength:.3,picture:{brightness:.1,contrast:1.2,saturation:0,gamma:2}}),true);
+ assert.deepEqual([32,36,40,44].map(offset=>new DataView(device.writes.at(-1).buffer).getFloat32(offset,true)),[.1,1.2,0,2].map(Math.fround),'picture controls reach the canvas pass uniforms');
+ assert.throws(()=>c.render({texture:input},64,32,{picture:{gamma:0}}),/picture/);await c.whenIdle();
  await c.whenIdle();
  const snap=c.snapshot(c.output,64,32,0);assert.ok(snap);assert.equal(snap.format,'rgba8unorm');assert.equal(device.submissions.at(-1).copies[0].source,c.output);assert.equal(device.submissions.at(-1).copies[0].target,snap);
  await c.whenIdle();assert.equal(c.snapshot(c.output,64,32,0),snap,'same-shape slot retains identity');await c.whenIdle();
@@ -131,7 +135,7 @@ function expectedHalfLut(values){const bits=new Uint32Array(values.buffer,values
  assert.equal(c.render({external:{}},2560,1440,{algorithm:'native'}),true);await c.whenIdle();
  let shape=Array.from(c.shapes.values())[0];
  assert.deepEqual(Object.keys(shape).filter(k=>['source','output','classification','packed','composed','comparison'].includes(k)).sort(),['output','source']);
- assert.equal(shape.textures.length,2);assert.equal(c.memoryBytes,2560*1440*8+13*288*8+4*32);
+ assert.equal(shape.textures.length,2);assert.equal(c.memoryBytes,2560*1440*8+13*288*8+4*48);
  assert.equal(c.canRenderDimensions(1920,1080,3840,2160,{algorithm:'rcas',strength:1,compare:true}),true,'1080p to 4K RCAS presentation admits its real working set');
  await c.destroy();
 

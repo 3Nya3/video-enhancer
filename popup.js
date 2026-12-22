@@ -14,8 +14,10 @@ const modeChips = $$("#modeChips .chip"), qualityChips = $$("#qualityChips .chip
 const bypassChips = $$("#bypassChips .chip");
 const interactionChips = $$("#interactionChips .chip"), presetChips = $$("#presetChips .chip");
 const sourceQuality = $("#source");
+const pictureSliders = $$("#pictureControls input[type=range]"), pictureReset = $("#pictureReset");
+const pictureDefaults = {brightness:0,contrast:100,saturation:100,gamma:100};
 const allControls = [...modeChips, ...qualityChips, ...bypassChips, ...interactionChips, ...presetChips,
-  strength, outline, compare, protectNoise, fiInfra, fiEngine, fiProfile, fiDebug,
+  ...pictureSliders, pictureReset, strength, outline, compare, protectNoise, fiInfra, fiEngine, fiProfile, fiDebug,
   fiSceneCut, fiHalfLuma, fiBlockMatch, toggle, saveDiagnostics];
 
 let tabId;
@@ -27,6 +29,8 @@ let polling = false;
 let draggingStrength = false;
 let strengthDirty = false;
 let strengthPreviewTimer = null;
+let pictureDirty = false;
+let picturePreviewTimer = null;
 let currentState = null;
 let confirmedState = null;
 
@@ -108,6 +112,13 @@ function renderControls(settings) {
   if (!draggingStrength) strength.value = number(settings.strength,100);
   strengthValue.textContent = `${number(strength.value)}%`;
   strength.setAttribute("aria-valuetext", strengthValue.textContent);
+  for (const slider of pictureSliders) {
+    slider.disabled = controlsLocked || !renderOn;
+    if (!draggingStrength) slider.value = number(settings[slider.id],pictureDefaults[slider.id]);
+    showPictureValue(slider);
+  }
+  pictureReset.disabled = controlsLocked || !renderOn ||
+    pictureSliders.every((slider) => number(slider.value) === pictureDefaults[slider.id]);
   compare.checked = settings.compare === true;
   compare.disabled = controlsLocked || !renderOn;
   protectNoise.checked = settings.protectNoise === true;
@@ -412,6 +423,37 @@ function finishStrengthEdit() {
   strengthDirty = false;
   updateSettings({strength:number(strength.value)});
 }
+function showPictureValue(slider) {
+  const value = number(slider.value);
+  const text = slider.id === "gamma" ? (value / 100).toFixed(2) :
+    slider.id === "brightness" ? `${value > 0 ? "+" : ""}${value}` : `${value}%`;
+  setText(slider.nextElementSibling,text);
+  slider.setAttribute("aria-valuetext",text);
+}
+const picturePatch = () => Object.fromEntries(pictureSliders.map((slider) => [slider.id,number(slider.value)]));
+// Same preview/commit cadence as the sharpness slider.
+function finishPictureEdit() {
+  draggingStrength = false;
+  if (picturePreviewTimer !== null) clearTimeout(picturePreviewTimer);
+  picturePreviewTimer = null;
+  if (!pictureDirty) return;
+  pictureDirty = false;
+  updateSettings(picturePatch());
+}
+for (const slider of pictureSliders) {
+  slider.addEventListener("pointerdown",() => {draggingStrength = true;});
+  slider.addEventListener("input",() => {
+    draggingStrength = true;
+    pictureDirty = true;
+    showPictureValue(slider);
+    if (picturePreviewTimer === null) picturePreviewTimer = setTimeout(() => {
+      picturePreviewTimer = null;
+      updateSettings(picturePatch(),{persist:false});
+    },32);
+  });
+  for (const event of ["change","pointerup","pointercancel","blur"]) slider.addEventListener(event,finishPictureEdit);
+}
+pictureReset.addEventListener("click",() => updateSettings({...pictureDefaults}));
 for (const chip of modeChips) chip.addEventListener("click",() => {
   const mode = chip.dataset.mode;
   const patch = mode === "off" && currentState?.settings?.fiInfra ? {mode,fiInfra:false} : {mode};

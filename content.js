@@ -63,6 +63,12 @@ function pickLargestVideo(videos, vw, vh) {
 const DEFAULT_SETTINGS = Object.freeze({
   mode: "off",
   strength: 100,
+  // Picture controls, in integer percent like strength. Identity by default:
+  // brightness offset 0, contrast/saturation/gamma 1.0.
+  brightness: 0,
+  contrast: 100,
+  saturation: 100,
+  gamma: 100,
   protectNoise: false,
   outline: false,
   compare: false,
@@ -84,8 +90,36 @@ const DEFAULT_SETTINGS = Object.freeze({
   fiFallback: true,
 });
 
+// Shader parameters for the WebGPU compositor; null at identity.
+function pictureAdjust(s) {
+  if (s.brightness === 0 && s.contrast === 100 && s.saturation === 100 && s.gamma === 100) return null;
+  return {brightness:s.brightness / 100, contrast:s.contrast / 100,
+    saturation:s.saturation / 100, gamma:s.gamma / 100};
+}
+
+// CSS equivalent for the WebGL canvas. CSS has no additive brightness, so the
+// offset b is built exactly from a contrast/brightness pair whose intermediate
+// value never clips: b >= 0 compresses first, b < 0 scales down first.
+// Contrast and saturate match the shader (CSS saturate uses Rec.709 luma).
+// Gamma has no CSS filter function and is applied on the WebGPU path only.
+function pictureFilter(s) {
+  const b = s.brightness / 100, parts = [];
+  if (b > 0) parts.push(`contrast(${1 / (1 + 2 * b)})`, `brightness(${1 + 2 * b})`);
+  else if (b < 0) parts.push(`brightness(${1 / (1 - 2 * b)})`, `contrast(${1 - 2 * b})`);
+  if (s.contrast !== 100) parts.push(`contrast(${s.contrast / 100})`);
+  if (s.saturation !== 100) parts.push(`saturate(${s.saturation / 100})`);
+  return parts.join(" ");
+}
+
 function normalizeSettings(value = {}) {
   const strength = Number(value.strength);
+  // Picture controls: integer percent, clamped to the popup slider ranges.
+  const picture = {};
+  for (const [key, min, max] of [["brightness", -50, 50], ["contrast", 50, 150],
+    ["saturation", 0, 200], ["gamma", 50, 200]]) {
+    const number = typeof value[key] === "number" ? value[key] : NaN;
+    picture[key] = Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : DEFAULT_SETTINGS[key];
+  }
   const mode = value.mode === "passthrough" ? "off" : value.mode;
   const fi = typeof fiNormalizeSettings === "function"
     ? fiNormalizeSettings(value)
@@ -101,6 +135,7 @@ function normalizeSettings(value = {}) {
     strength: Number.isFinite(strength)
       ? Math.min(100, Math.max(0, Math.round(strength)))
       : DEFAULT_SETTINGS.strength,
+    ...picture,
     protectNoise: value.protectNoise === true,
     outline: value.outline === true,
     compare: value.compare === true,
@@ -2233,6 +2268,7 @@ function createOverlay() {
   // DOM order draws it above the video while later controls remain above it.
   canvas.style.cssText =
     "position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;contain:layout paint size;";
+  canvas.style.filter = pictureFilter(settings);
   // Parenting happens in attachCanvasTo once the video is known.
   // Keep the original video painted beneath the opaque canvas: changing its
   // opacity can suppress frame delivery and makes native recovery unreliable.
@@ -3003,9 +3039,11 @@ function fiDirectConfig() {
   const artcnn = ravu && settings.mode === "artcnn" && fiGpuEngine.compositor.supportedAlgorithms?.includes("artcnn");
   // FSR enlargement continues through its existing EASU implementation.
   if (!ravu && settings.mode !== "native" && (canvas.width > w || canvas.height > h)) return null;
+  const picture = pictureAdjust(settings);
   const config = {algorithm:artcnn ? "artcnn" : ravu ? "ravu" : settings.mode === "native" ? "native" : "rcas",
     strength:settings.mode === "native" ? 0 : adjustedRcasStrength(settings.strength / 100, Math.max(canvas.width / w, canvas.height / h)),
-    compare:settings.compare, ...(settings.protectNoise ? {protectNoise:true} : {})};
+    compare:settings.compare, ...(settings.protectNoise ? {protectNoise:true} : {}),
+    ...(picture ? {picture} : {})};
   return fiGpuEngine.compositor.canRenderDimensions?.(w, h, canvas.width, canvas.height, config) ? config : null;
 }
 
@@ -4026,7 +4064,9 @@ function applySettings(value) {
   const modeChanged = settings.mode !== previous.mode;
   const qualityChanged = settings.quality !== previous.quality;
   const bypassChanged = settings.bypassAt !== previous.bypassAt;
-  const visualChanged = settings.strength !== previous.strength ||
+  const pictureChanged = ["brightness", "contrast", "saturation", "gamma"].some((key) => settings[key] !== previous[key]);
+  if (pictureChanged && canvas) canvas.style.filter = pictureFilter(settings);
+  const visualChanged = settings.strength !== previous.strength || pictureChanged ||
     settings.compare !== previous.compare || settings.protectNoise !== previous.protectNoise;
   const outlineChanged = settings.outline !== previous.outline;
   const compareChanged = settings.compare !== previous.compare;
@@ -4360,6 +4400,25 @@ function selfCheck() {
       normalizeSettings({ mode: "native" }).mode !== "native" ||
       normalizeSettings({ interaction: "balanced" }).interaction !== "balanced") {
     throw new Error("selfCheck: passthrough or RAVU mode migration failed");
+  }
+  const defaults = normalizeSettings({});
+  if (pictureAdjust(defaults) !== null || pictureFilter(defaults) !== "") {
+    throw new Error("selfCheck: default picture controls are not identity");
+  }
+  const picture = normalizeSettings({ brightness: -80, contrast: 149.6, saturation: null, gamma: 10 });
+  if (picture.brightness !== -50 || picture.contrast !== 150 || picture.saturation !== 100 ||
+      picture.gamma !== 50 || pictureAdjust(picture).gamma !== 0.5) {
+    throw new Error("selfCheck: picture control normalization failed");
+  }
+  // Each brightness filter pair must reduce to c + b for any c in [0, 1].
+  for (const brightness of [-50, -20, 25, 50]) {
+    const b = brightness / 100;
+    const m = Number(/brightness\(([^)]+)\)/.exec(pictureFilter({ ...defaults, brightness }))[1]);
+    const k = Number(/contrast\(([^)]+)\)/.exec(pictureFilter({ ...defaults, brightness }))[1]);
+    const css = (c) => b > 0 ? m * (k * (c - 0.5) + 0.5) : k * (m * c - 0.5) + 0.5;
+    if ([0, 0.3, 1].some((c) => Math.abs(css(c) - (c + b)) > 1e-9)) {
+      throw new Error("selfCheck: CSS brightness offset is not additive");
+    }
   }
 
   settings = normalizeSettings({ interaction: "balanced" });
