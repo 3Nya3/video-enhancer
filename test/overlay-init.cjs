@@ -14,6 +14,7 @@ function extract(startMarker, endMarker) {
   return source.slice(start, end);
 }
 const production = [
+  extract('function pictureFilter(', 'function normalizeSettings('),
   extract('function createOverlay()', 'async function prepareOverlayPrograms('),
   extract('async function prepareOverlayPrograms(', 'function ensureEasuProgram('),
   extract('async function linkProgramCooperatively(', 'function extractRavuShader('),

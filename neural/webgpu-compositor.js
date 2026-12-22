@@ -5,7 +5,7 @@
  */
 (function(root){
 'use strict';
-const LIMIT=96*1024*1024,MAX_SHAPES=2,MAX_PENDING=4,LUT_W=13,LUT_H=288;
+const LIMIT=96*1024*1024,MAX_SHAPES=2,MAX_PENDING=4,LUT_W=13,LUT_H=288,UNIFORM_BYTES=48;
 const U=`struct Uniforms { sourceSize:vec2<u32>, outputSize:vec2<u32>, strength:f32, compare:u32, gradientCount:u32, protectNoise:u32 };\n@group(0) @binding(0) var<uniform> u:Uniforms;\n`;
 const SOURCE=`@group(0) @binding(1) var source:texture_2d<f32>;
 fn loadSource(p:vec2<i32>)->vec4<f32>{let size=vec2<i32>(textureDimensions(source));return textureLoad(source,clamp(p,vec2<i32>(0),size-1),0);}
@@ -97,9 +97,18 @@ function directCode(native=false){return U+SOURCE+COMPARE+`@group(0) @binding(3)
   rgb=(lobe*(b+d+f+h)+e)/(4.0*lobe+1.0);
  }`}
  textureStore(output,q,vec4<f32>(rgb,1.0));}`;}
+// Picture controls are applied once, in the final canvas pass, after every
+// spatial stage. adjust = (brightness offset, contrast, saturation, gamma);
+// identity (0,1,1,1) skips the math. The first 32 bytes are the stage uniforms.
 const BLIT=`@group(0) @binding(0) var image:texture_2d<f32>;
+struct Picture { stage:array<vec4<u32>,2>, adjust:vec4<f32> };
+@group(0) @binding(1) var<uniform> picture:Picture;
 @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{let p=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));return vec4<f32>(p[i],0.0,1.0);}
-@fragment fn fs(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{return textureLoad(image,vec2<i32>(p.xy),0);}`;
+@fragment fn fs(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{let color=textureLoad(image,vec2<i32>(p.xy),0);let a=picture.adjust;
+ if(all(a==vec4<f32>(0.0,1.0,1.0,1.0))){return color;}
+ var rgb=(color.rgb+vec3<f32>(a.x)-vec3<f32>(0.5))*a.y+vec3<f32>(0.5);
+ rgb=mix(vec3<f32>(dot(rgb,vec3<f32>(0.2126,0.7152,0.0722))),rgb,a.z);
+ return vec4<f32>(pow(clamp(rgb,vec3<f32>(0.0),vec3<f32>(1.0)),vec3<f32>(1.0/a.w)),color.a);}`;
 const VERTEX=`struct V { @builtin(position) position:vec4<f32>, @location(0) uv:vec2<f32> };
 @vertex fn vs(@builtin(vertex_index) i:u32)->V{let p=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));var v:V;v.position=vec4<f32>(p[i],0.0,1.0);v.uv=vec2<f32>(p[i].x*0.5+0.5,0.5-p[i].y*0.5);return v;}
 `;
@@ -125,7 +134,7 @@ class Compositor{
   this.context=this.canvas.getContext('webgpu');if(!this.context)throw new Error('WebGPU compositor canvas is unavailable.');
   this.format=root.navigator.gpu.getPreferredCanvasFormat();this.context.configure({device,format:this.format,alphaMode:'premultiplied'});
   base.parentNode?.insertBefore(this.canvas,base.nextSibling);this.align();
-  for(let i=0;i<MAX_PENDING;i++){this.slots.push({buffer:device.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}),pending:false});this.memoryBytes+=32;}
+  for(let i=0;i<MAX_PENDING;i++){this.slots.push({buffer:device.createBuffer({size:UNIFORM_BYTES,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}),pending:false});this.memoryBytes+=UNIFORM_BYTES;}
   const lossTarget=this.lossTarget={current:this};
   device.lost?.then(info=>{const engine=lossTarget.current;if(engine&&!engine.destroyed){engine.error=new Error('WebGPU compositor device lost: '+(info?.message||'unknown reason'));engine.ready=false;engine.setVisible(false);}},()=>{});
   }catch(error){for(const slot of this.slots)slot.buffer.destroy();this.slots=[];try{this.context?.unconfigure();}catch{}this.canvas?.remove();this.base.style.opacity=this.originalOpacity;throw error;}
@@ -158,7 +167,7 @@ class Compositor{
   await this.wait();
  }
  check(){if(this.destroyed)throw new Error('WebGPU compositor was destroyed.');if(this.error)throw this.error;}
- align(){const parent=this.base.parentNode;if(parent&&(this.canvas.parentNode!==parent||this.base.nextSibling!==this.canvas))parent.insertBefore(this.canvas,this.base.nextSibling);const style=this.canvas.style;style.cssText=this.base.style.cssText;style.pointerEvents='none';style.opacity='1';style.visibility=this.visible?(this.base.style.visibility||'visible'):'hidden';}
+ align(){const parent=this.base.parentNode;if(parent&&(this.canvas.parentNode!==parent||this.base.nextSibling!==this.canvas))parent.insertBefore(this.canvas,this.base.nextSibling);const style=this.canvas.style;style.cssText=this.base.style.cssText;style.filter='';style.pointerEvents='none';style.opacity='1';style.visibility=this.visible?(this.base.style.visibility||'visible'):'hidden';}
  setVisible(value){this.visible=!!value&&!this.destroyed;this.base.style.opacity=this.visible?'0':this.originalOpacity;this.align();}
  texture(w,h,format,usage){const bytes=w*h*(format==='rgba16float'?8:4);if(this.memoryBytes+bytes>LIMIT)throw new Error('WebGPU compositor texture budget exceeded.');const texture=this.device.createTexture({size:[w,h],format,usage});this.textureBytes.set(texture,bytes);this.memoryBytes+=bytes;return texture;}
  release(texture){if(texture&&this.textureBytes.has(texture)){texture.destroy();this.memoryBytes-=this.textureBytes.get(texture);this.textureBytes.delete(texture);if(this.output===texture)this.output=null;}}
@@ -221,21 +230,22 @@ class Compositor{
   // Include both retained source-sized predictions before admitting a mode.
   // The bound is unchanged; dimensions and model quality are never reduced.
   const shapeBytes=this.layout(sw,sh,ow,oh,config).reduce((sum,[,w,h,format])=>sum+w*h*(format==='rgba16float'?8:4),0);
-  return shapeBytes+sw*sh*8+(this.options.lut?LUT_W*LUT_H*8:0)+MAX_PENDING*32<=LIMIT;
+  return shapeBytes+sw*sh*8+(this.options.lut?LUT_W*LUT_H*8:0)+MAX_PENDING*UNIFORM_BYTES<=LIMIT;
  }
  group(program,resources){return this.device.createBindGroup({layout:program.layout,entries:resources.map((resource,binding)=>({binding,resource:program.kinds[binding]==='uniform'?{buffer:resource}:program.kinds[binding]==='external'||program.kinds[binding]==='sampler'?resource:resource.createView()}))});}
  dispatch(encoder,program,resources,w,h){const pass=encoder.beginComputePass({label:'Video compositor compute'});pass.setPipeline(program.pipeline);pass.setBindGroup(0,this.group(program,resources));pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();}
  drawSpatial(encoder,program,resources,output){const pass=encoder.beginRenderPass({colorAttachments:[{view:output.createView(),loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}]});pass.setPipeline(program.pipeline);pass.setBindGroup(0,this.group(program,resources));pass.draw(3);pass.end();}
  copySource(encoder,descriptor,output,uniform,w,h){if(!descriptor||!!descriptor.external===!!descriptor.texture)throw new Error('A compositor source must contain exactly one external or texture resource.');const program=descriptor.external?this.programs.external:this.programs.copy;if(!program)throw new Error('External compositor capture was not prepared.');this.dispatch(encoder,program,[uniform,descriptor.external||descriptor.texture,output],w,h);}
  submit(encoder,slot=null,shape=null){const command=encoder.finish();if(slot)slot.pending=true;if(shape)shape.refs++;const record={promise:null};try{this.device.queue.submit([command]);}catch(error){if(slot)slot.pending=false;if(shape)shape.refs--;throw error;}let completion;try{completion=this.wait();}catch(error){completion=Promise.reject(error);}record.promise=Promise.resolve(completion).catch(error=>{this.error=error instanceof Error?error:new Error(String(error));throw this.error;}).finally(()=>{if(slot)slot.pending=false;if(shape)shape.refs--;this.pending.delete(record);});this.pending.add(record);record.promise.catch(()=>{});return record.promise;}
- render(source,sw,sh,{algorithm='native',strength=0,compare=false,comparisonSource=null,protectNoise=false}={}){
+ render(source,sw,sh,{algorithm='native',strength=0,compare=false,comparisonSource=null,protectNoise=false,picture=null}={}){
   this.check();this.lastSkipReason='';if(!this.ready||this.pending.size>=MAX_PENDING){this.lastSkipReason='busy';return false;}if(!this.supportedAlgorithms.includes(algorithm))throw new Error('Unsupported WebGPU compositor algorithm: '+algorithm);
   this.dimensions(sw,sh);const ow=this.base.width,oh=this.base.height;this.dimensions(ow,oh);if(!Number.isFinite(strength)||strength<0||strength>1)throw new Error('Invalid WebGPU compositor strength.');
   this.transitionSource(sw,sh);
   const config={algorithm,strength,compare};
   if(!this.canRenderDimensions(sw,sh,ow,oh,config)){this.lastSkipReason='capacity';return false;}
   const shape=this.shape(sw,sh,ow,oh,new Set([source?.texture,comparisonSource?.texture]),config);if(!shape){this.lastSkipReason='busy';return false;}const slot=this.slots.find(slot=>!slot.pending);if(!slot){this.lastSkipReason='busy';return false;}
-  const data=new ArrayBuffer(32),view=new DataView(data);[sw,sh,ow,oh].forEach((v,i)=>view.setUint32(i*4,v,true));view.setFloat32(16,strength,true);view.setUint32(20,compare?1:0,true);view.setUint32(24,9,true);view.setUint32(28,protectNoise?1:0,true);this.device.queue.writeBuffer(slot.buffer,0,data);
+  const data=new ArrayBuffer(UNIFORM_BYTES),view=new DataView(data);[sw,sh,ow,oh].forEach((v,i)=>view.setUint32(i*4,v,true));view.setFloat32(16,strength,true);view.setUint32(20,compare?1:0,true);view.setUint32(24,9,true);view.setUint32(28,protectNoise?1:0,true);
+  [picture?.brightness??0,picture?.contrast??1,picture?.saturation??1,picture?.gamma??1].forEach((v,i)=>{if(!Number.isFinite(v)||(i===3&&v<=0))throw new Error('Invalid WebGPU compositor picture adjustment.');view.setFloat32(32+i*4,v,true);});this.device.queue.writeBuffer(slot.buffer,0,data);
   const encoder=this.device.createCommandEncoder({label:'Video compositor frame'});this.copySource(encoder,source,shape.source,slot.buffer,sw,sh);
   const comparison=compare&&comparisonSource?shape.comparison:shape.source;if(comparison!==shape.source)this.copySource(encoder,comparisonSource,comparison,slot.buffer,sw,sh);
   if(algorithm==='ravu'){
@@ -246,7 +256,7 @@ class Compositor{
   }else this.drawSpatial(encoder,this.programs[algorithm],[slot.buffer,shape.source,comparison,this.sampler],shape.output);
   if(this.canvas.width!==ow||this.canvas.height!==oh){this.canvas.width=ow;this.canvas.height=oh;}
   const current=this.context.getCurrentTexture(),pass=encoder.beginRenderPass({colorAttachments:[{view:current.createView(),loadOp:'clear',clearValue:{r:0,g:0,b:0,a:1},storeOp:'store'}]});
-  pass.setPipeline(this.blit);pass.setBindGroup(0,this.device.createBindGroup({layout:this.blit.getBindGroupLayout(0),entries:[{binding:0,resource:shape.output.createView()}]}));pass.draw(3);pass.end();
+  pass.setPipeline(this.blit);pass.setBindGroup(0,this.device.createBindGroup({layout:this.blit.getBindGroupLayout(0),entries:[{binding:0,resource:shape.output.createView()},{binding:1,resource:{buffer:slot.buffer}}]}));pass.draw(3);pass.end();
   this.submit(encoder,slot,shape);this.output=shape.output;this.align();return true;
  }
  snapshot(texture,w,h,index){this.check();this.dimensions(w,h);if(index!==0&&index!==1)throw new Error('Compositor snapshot slot must be 0 or 1.');if(this.pending.size>=MAX_PENDING)return null;
@@ -255,7 +265,7 @@ class Compositor{
   const encoder=this.device.createCommandEncoder({label:'Video compositor retained snapshot'});encoder.copyTextureToTexture({texture},{texture:slot.texture},[w,h]);this.submit(encoder);return slot.texture;
  }
  async whenIdle(){this.check();const results=await Promise.allSettled([...Array.from(this.pending,record=>record.promise),...this.retirements]);const failure=results.find(result=>result.status==='rejected');if(failure)throw failure.reason;if(this.error)throw this.error;}
- async destroy(){if(this.destroying)return this.destroying;this.ready=false;this.setVisible(false);this.destroyed=true;if(this.lossTarget)this.lossTarget.current=null;return this.destroying=(async()=>{await Promise.allSettled([...Array.from(this.pending,record=>record.promise),...this.retirements]);try{await this.wait();}catch{}for(const shape of this.shapes.values())this.freeShape(shape);this.shapes.clear();for(const slot of this.snapshots)this.release(slot?.texture);this.snapshots=[null,null];this.release(this.lut);this.lut=null;for(const slot of this.slots||[])slot.buffer.destroy();this.memoryBytes-=(this.slots?.length||0)*32;this.slots=[];this.output=null;this.collect();this.programs={};this.blit=null;this.sampler=null;this.context?.unconfigure();this.canvas.remove();this.base.style.opacity=this.originalOpacity;})();}
+ async destroy(){if(this.destroying)return this.destroying;this.ready=false;this.setVisible(false);this.destroyed=true;if(this.lossTarget)this.lossTarget.current=null;return this.destroying=(async()=>{await Promise.allSettled([...Array.from(this.pending,record=>record.promise),...this.retirements]);try{await this.wait();}catch{}for(const shape of this.shapes.values())this.freeShape(shape);this.shapes.clear();for(const slot of this.snapshots)this.release(slot?.texture);this.snapshots=[null,null];this.release(this.lut);this.lut=null;for(const slot of this.slots||[])slot.buffer.destroy();this.memoryBytes-=(this.slots?.length||0)*UNIFORM_BYTES;this.slots=[];this.output=null;this.collect();this.programs={};this.blit=null;this.sampler=null;this.context?.unconfigure();this.canvas.remove();this.base.style.opacity=this.originalOpacity;})();}
 }
 const api={create:(device,base,options)=>Compositor.create(device,base,options)};root.VENeuralCompositor=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
