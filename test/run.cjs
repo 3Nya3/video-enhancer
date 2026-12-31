@@ -63,6 +63,7 @@ const suites = [
   "test/runner-failures.cjs",
   "test/block-sad.cjs",
   "test/popup-state.cjs",
+  "test/site-settings.cjs",
   "test/rcas-noise.cjs"
 ];
 for (const name of suites) {

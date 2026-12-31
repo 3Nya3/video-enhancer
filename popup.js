@@ -13,12 +13,14 @@ const saveDiagnostics = $("#saveDiagnostics");
 const modeChips = $$("#modeChips .chip"), qualityChips = $$("#qualityChips .chip");
 const bypassChips = $$("#bypassChips .chip");
 const interactionChips = $$("#interactionChips .chip"), presetChips = $$("#presetChips .chip");
-const sourceQuality = $("#source");
+const sourceQuality = $("#source"), scope = $("#scope");
 const pictureSliders = $$("#pictureControls input[type=range]"), pictureReset = $("#pictureReset");
 const pictureDefaults = {brightness:0,contrast:100,saturation:100,gamma:100};
 const allControls = [...modeChips, ...qualityChips, ...bypassChips, ...interactionChips, ...presetChips,
   ...pictureSliders, pictureReset, strength, outline, compare, protectNoise, fiInfra, fiEngine, fiProfile, fiDebug,
-  fiSceneCut, fiHalfLuma, fiBlockMatch, toggle, saveDiagnostics];
+  fiSceneCut, fiHalfLuma, fiBlockMatch, toggle, saveDiagnostics, scope];
+// Shared by every site, so never saved with one site (mirrors content.js).
+const sharedOnlyKeys = ["compare","outline","fiDebug","fiModelRevision","fiNeuralRevision"];
 
 let tabId;
 let controlsLocked = true;
@@ -98,6 +100,11 @@ function renderControls(settings) {
   const renderOn = ["native","rcas","ravu","artcnn"].includes(mode);
   const spatialOn = ["rcas","ravu","artcnn"].includes(mode);
   const enabled = settings.fiInfra === true;
+  const site = currentState?.site || "";
+  scope.value = site && currentState.scope === "site" ? "site" : "global";
+  scope.disabled = controlsLocked || pendingUpdates > 0 || !site;
+  scope.title = site;
+  setText(scope.options[1],site || "This site");
   setPressed(modeChips,"mode",mode);
   setPressed(qualityChips,"quality",settings.quality);
   setPressed(bypassChips,"bypass",settings.bypassAt);
@@ -288,11 +295,13 @@ function render(state) {
   $("#cpu").textContent = finite(metrics.cpuMs) ? `${fixed(metrics.cpuMs,2)} ms` : "—";
   $("#gpu").textContent = finite(metrics.gpuMs) ? `${fixed(metrics.gpuMs,2)} ms` : (metrics.gpuSupported ? "Measuring…" : "Timer unavailable");
   $("#decoder").textContent = finite(metrics.decoderMs) ? `${fixed(metrics.decoderMs,2)} ms` : "n/a";
+  const siteScope = state.scope === "site";
   hint.textContent = bypassed ?
     "This source is at or above the bypass threshold — shown natively with no processing." :
     settings.fiInfra && number(state.fi?.presentationDelayMs) > 0 ?
-    `Saved across tabs · ${milliseconds(state.fi.presentationDelayMs)} motion delay.` :
-    "Saved settings apply across tabs. Video stays on this device.";
+    `Saved ${siteScope ? "for this site" : "across tabs"} · ${milliseconds(state.fi.presentationDelayMs)} motion delay.` :
+    siteScope ? "Saved for this site. Compare and debug views stay shared across tabs." :
+    "Saved for all sites without their own settings. Video stays on this device.";
 }
 
 // The content script runs in every frame (manifest: all_frames). A frame-less
@@ -323,7 +332,8 @@ function gatherFrameStates(response) {
 
 // Prefer the frame that owns a video, then a frame that is rendering, then the
 // frame with the largest canvas (the real player over a stray/hidden video).
-// ANY frame having a video counts as "video found".
+// ANY frame having a video counts as "video found". Between equals, a frame that
+// knows the site decides, so an embedded one that does not cannot hide it.
 function pickBestState(states) {
   let best = null;
   let bestScore = -1;
@@ -331,7 +341,8 @@ function pickBestState(states) {
   for (const state of states) {
     const score = (state.hasVideo ? 2 : 0) + (state.status === "ok" ? 1 : 0);
     const area = (Number(state.canvasWidth) || 0) * (Number(state.canvasHeight) || 0);
-    if (score > bestScore || (score === bestScore && area > bestArea)) {
+    if (score > bestScore || (score === bestScore &&
+        (area > bestArea || (area === bestArea && state.site && !best.site)))) {
       best = state;
       bestScore = score;
       bestArea = area;
@@ -340,16 +351,17 @@ function pickBestState(states) {
   return best;
 }
 
-async function send(type, settings) {
+// With a site, only the frames of that site apply the message and answer it.
+async function send(type, settings, site) {
   takeFrameReports(); // drop reports left over from an earlier request
   let response = null;
   let failure = null;
   try {
-    response = await ext.tabs.sendMessage(tabId, { type, settings, report: true });
+    response = await ext.tabs.sendMessage(tabId, { type, settings, site, report: true });
   } catch (error) {
     failure = error;
   }
-  if (type === "fv-status") {
+  if (type !== "fv-settings") {
     // give every frame time to deliver its pushed report
     await new Promise((resolve) => setTimeout(resolve, 60));
   }
@@ -374,22 +386,35 @@ function unavailable() {
   for (const id of ["sourceFps","fps","fiRates"]) $("#" + id).textContent = "—";
 }
 
+// Runs inside the settings queue, so two edits of one site entry never
+// interleave between its read and its write.
+async function saveSettings(patch, site) {
+  if (!site) return ext.storage.local.set(patch);
+  const key = "site:" + site, update = {}, own = {};
+  for (const [name,value] of Object.entries(patch)) (sharedOnlyKeys.includes(name) ? update : own)[name] = value;
+  if (Object.keys(own).length) update[key] = {...(await ext.storage.local.get(key))[key],...own};
+  await ext.storage.local.set(update);
+}
+
+function updateSettings(patch, {persist = true} = {}) {
+  const site = currentState?.scope === "site" ? currentState.site : "";
+  if (currentState) currentState = {...currentState, settings:{...currentState.settings,...patch}};
+  return queueUpdate("fv-settings",patch,persist && (() => saveSettings(patch,site)));
+}
+
 // Serialize saves and messages: a slow earlier acknowledgement must never
 // overwrite a newer control change or send an old slider preview after commit.
-function updateSettings(patch, {persist = true} = {}) {
-  const revision = ++settingsRevision;
+function queueUpdate(type, settings, save) {
+  const revision = ++settingsRevision, site = currentState?.site;
   pendingUpdates++;
-  if (currentState) {
-    currentState = {...currentState, settings:{...currentState.settings,...patch}};
-    renderControls(currentState.settings);
-  }
+  if (currentState) renderControls(currentState.settings);
   showFeedback("");
   const work = settingsQueue.then(async () => {
-    let phase = persist ? "save" : "apply";
+    let phase = save ? "save" : "apply";
     try {
-      if (persist) await ext.storage.local.set(patch);
+      if (save) await save();
       phase = "apply";
-      const state = await send("fv-settings",patch);
+      const state = await send(type,settings,site);
       if (revision === settingsRevision) render(state);
       return true;
     } catch (error) {
@@ -399,7 +424,7 @@ function updateSettings(patch, {persist = true} = {}) {
           showFeedback("Could not save settings. Please try the change again.");
         } else {
           unavailable();
-          if (persist) showFeedback("Settings were saved. Reconnect this tab to check their effect.");
+          if (save) showFeedback("Settings were saved. Reconnect this tab to check their effect.");
         }
       }
       return false;
@@ -411,6 +436,20 @@ function updateSettings(patch, {persist = true} = {}) {
   settingsQueue = work;
   return work;
 }
+
+// The site starts from the settings in force; All sites drops its entry.
+scope.addEventListener("change",() => {
+  const site = currentState?.site;
+  if (controlsLocked || pendingUpdates || !site) {
+    if (currentState) renderControls(currentState.settings);
+    return;
+  }
+  const key = "site:" + site, profile = scope.value === "site" ? {...currentState.settings} : null;
+  if (profile) for (const name of sharedOnlyKeys) delete profile[name];
+  currentState = {...currentState, scope:scope.value};
+  controlsLocked = true; // until the page answers, no edit may target the old scope
+  queueUpdate("fv-profile",profile,() => profile ? ext.storage.local.set({[key]:profile}) : ext.storage.local.remove(key));
+});
 
 function cancelStrengthPreview() {
   if (strengthPreviewTimer !== null) clearTimeout(strengthPreviewTimer);

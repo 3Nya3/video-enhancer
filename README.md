@@ -6,6 +6,7 @@ Make video look smoother and sharper directly in your browser. Video Enhancer ca
 - **Smoother motion:** GPU frame interpolation with a stable buffered presentation clock.
 - **Local and private:** frames stay in the browser; no video upload, telemetry, or remote processing.
 - **Simple:** install the extension, open a video, and enable the controls from the popup.
+- **Per-site settings:** changes apply to all sites by default. Under **Apply to** in the popup, choose the current site to give it its own copy, kept in local extension storage; choosing **All sites** deletes that copy and returns to the shared settings. A player embedded in another page follows the page in the address bar, or the shared settings if it cannot tell which page that is. Compare, the test outline and the motion debug view are always shared.
 
 Feed navigation is handled as a continuous compositor. Each video source gets
 its own session, stale frame callbacks and neural results are rejected when a

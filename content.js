@@ -4150,17 +4150,57 @@ function applySettings(value) {
   if (modeChanged && canvas) flashModeChange();
 }
 
+// Settings saved for one site live in one entry, "site:<hostname>". Keys it
+// lacks inherit the shared settings. These keys are shared by every site.
+const sharedOnlyKeys = ["compare", "outline", "fiDebug", "fiModelRevision", "fiNeuralRevision"];
+
+// The site is the page in the address bar, also inside an embedded player.
+// A frame that cannot tell (Firefox before 148, opaque pages) has no site.
+function pageSite(view) {
+  try {
+    if (view.top === view) return view.location.hostname || "";
+    const origins = view.location.ancestorOrigins;
+    return new URL(origins[origins.length - 1]).hostname;
+  } catch (error) {
+    return "";
+  }
+}
+const siteHost = typeof window === "undefined" ? "" : pageSite(window);
+const siteKey = siteHost && "site:" + siteHost;
+let sharedSettings = { ...DEFAULT_SETTINGS };
+let siteSettings = null;
+
+function activeScope() {
+  return siteSettings ? "site" : "global";
+}
+
+function activeProfile() {
+  const own = { ...siteSettings };
+  for (const key of sharedOnlyKeys) delete own[key];
+  return { ...sharedSettings, ...own };
+}
+
 function loadSettings() {
   ext.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
-    const next = { ...settings };
+    const previous = activeProfile();
+    if (siteKey && changes[siteKey]) siteSettings = changes[siteKey].newValue ?? null;
     for (const key of Object.keys(DEFAULT_SETTINGS)) {
-      if (changes[key]) next[key] = changes[key].newValue;
+      if (changes[key]) sharedSettings[key] = changes[key].newValue ?? DEFAULT_SETTINGS[key];
     }
-    applySettings(next);
+    // Apply only what changed for this page, so that a slider preview that is
+    // not stored yet survives changes to other settings.
+    const profile = activeProfile();
+    const changed = Object.keys(DEFAULT_SETTINGS).filter((key) => profile[key] !== previous[key]);
+    if (!changed.length) return;
+    applySettings({ ...settings, ...Object.fromEntries(changed.map((key) => [key, profile[key]])) });
   });
-  return ext.storage.local.get(DEFAULT_SETTINGS)
-    .then(applySettings)
+  return ext.storage.local.get(siteKey ? { ...DEFAULT_SETTINGS, [siteKey]: null } : DEFAULT_SETTINGS)
+    .then(({ [siteKey]: own, ...shared }) => {
+      siteSettings = own ?? null;
+      sharedSettings = shared;
+      applySettings(activeProfile());
+    })
     .catch((error) => {
       log("could not load preferences:", error);
     })
@@ -4201,6 +4241,8 @@ function snapshot() {
       ? "video frame"
       : "display refresh",
     settings: { ...settings },
+    site: siteHost,
+    scope: activeScope(),
     metrics: { ...metricReport, gpuSupported: Boolean(timerExt) },
     feed: feedSessionManager?.snapshot?.() || (currentVideo ? { id: feedSessionId, active: true } : null),
     fi: {
@@ -4333,6 +4375,9 @@ function runSpike() {
 
   ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message.type !== "string") return;
+    // Edits name the site they were made for. A frame with another site, or
+    // none, keeps its own settings and learns of shared changes from storage.
+    if (message.site !== undefined && message.site !== siteHost) return;
     let state = null;
     if (message.type === "fv-status") {
       state = snapshot();
@@ -4340,6 +4385,10 @@ function runSpike() {
       state = toggleOverlay();
     } else if (message.type === "fv-settings") {
       applySettings({ ...settings, ...message.settings });
+      state = snapshot();
+    } else if (message.type === "fv-profile") {
+      siteSettings = message.settings ?? null;
+      applySettings(activeProfile());
       state = snapshot();
     }
     if (!state) return;
