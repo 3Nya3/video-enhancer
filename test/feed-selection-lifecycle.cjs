@@ -16,6 +16,7 @@ function section(startMarker, endMarker) {
 }
 const production = [
   section('function visibleArea(', 'const DEFAULT_SETTINGS'),
+  section('function bypassThresholdPx(', 'const VERT ='),
   section('function ensureFeedSessionManager(', 'function canRender('),
   section('function canRender(', 'function updateCanvasVisibility('),
   section('function updateCanvasVisibility(', 'function modeDisplayName('),
@@ -27,6 +28,7 @@ const production = [
   section('function handleVideoReset(', 'function handleVideoIntersection('),
   section('function handleVideoIntersection(', 'function hideCanvas('),
   section('function hideCanvas(', 'function applySettings('),
+  section('function suspendOverlayForInteraction(', 'function stop('),
 ].join('\n');
 
 class MockMutationObserver {
@@ -127,10 +129,12 @@ const mockDocument = {
   removeEventListener(type, listener) { documentListeners.get(type)?.delete(listener); },
   dispatch(type, target) { for (const listener of documentListeners.get(type) || []) listener({type, target}); },
 };
+const windowListeners = new Set();
 const mockWindow = {
   innerWidth: 1000, innerHeight: 800, devicePixelRatio: 1,
-  addEventListener() {}, removeEventListener() {},
+  addEventListener(type) { windowListeners.add(type); }, removeEventListener() {},
 };
+const timers = [];
 const fiGpuEngine = {
   compositor: { setVisible(value) { modelVisible = value; } },
   reset() { modelResetCalls++; },
@@ -150,7 +154,10 @@ const context = vm.createContext({
   requestAnimationFrame(callback) { const id = ++rafSequence; rafQueue.set(id, callback); return id; },
   cancelAnimationFrame(id) { rafQueue.delete(id); },
   clearTimeout() {},
-  settings: { mode: 'ravu', quality: 'high', interaction: 'quality', fiInfra: true },
+  setTimeout(callback) { return timers.push(callback); },
+  INTERACTION_PAUSE_MS: 140,
+  scrollResumeTimer: null,
+  settings: { mode: 'ravu', quality: 'high', interaction: 'smooth', fiInfra: true },
   settingsLoaded: true,
   currentVideo: null,
   feedSessionManager: new FeedSessionManager(),
@@ -197,8 +204,6 @@ const context = vm.createContext({
   resetVideoFrameHistory() { historyResetCalls++; },
   fiReleaseGpu() { releaseCalls++; },
   resetMetricWindow() {},
-  suspendOverlayForInteraction() {},
-  suspendOverlayForNavigationKey() {},
   handleVisibilityChange() {},
   log() {},
   pendingFrame: false,
@@ -388,6 +393,56 @@ third.readyState = 4;
 mockDocument.dispatch('playing', third);
 flushRaf();
 assert.equal(context.currentVideo, third, 'a newly ready playing neighbour triggers selection');
+
+// Effects stay on while the user scrolls. Only scroll can move the player, so
+// the wheel, touches and the keyboard are not watched at all.
+assert.deepEqual([...windowListeners].sort(), ['resize', 'scroll']);
+const pane = makeNode('comments', body);
+function scroll(target, interaction) {
+  const before = [cancelFrameCalls, pairResetCalls, historyResetCalls];
+  context.settings.interaction = interaction;
+  context.layoutDirty = false;
+  context.suspendOverlayForInteraction({ type: 'scroll', target });
+  const interrupted = [cancelFrameCalls, pairResetCalls, historyResetCalls].some((n, i) => n !== before[i]);
+  const result = { layoutDirty: context.layoutDirty, visibility: context.canvas.style.visibility, interrupted,
+    canRender: context.canRender(), scale: context.effectiveRenderScale() };
+  flushRaf();
+  return result;
+}
+const live = { layoutDirty: true, visibility: 'visible', interrupted: false, canRender: true, scale: 1 };
+for (const target of [mockDocument, article3])
+  assert.deepEqual(scroll(target, 'smooth'), live, 'Smooth keeps effects and interpolation history while scrolling');
+for (const interaction of ['smooth', 'balanced'])
+  assert.deepEqual(scroll(pane, interaction), { ...live, layoutDirty: false }, 'an unrelated pane does not touch the player');
+assert.deepEqual(scroll(mockDocument, 'balanced'), { ...live, interrupted: true, scale: 0.5 },
+  'Balanced lowers the render scale but keeps the overlay');
+timers.at(-1)();
+assert.equal(context.effectiveRenderScale(), 1, 'Balanced restores the render scale after scrolling');
+
+// Scrolling rescans on every frame. Resizing the canvas clears it, so that needs
+// a repaint at once. Otherwise a paused image is repainted only when it comes back.
+mockDocument.videos = [third];
+const mockSyncLayout = context.syncLayout;
+const refitLayout = () => { mockSyncLayout(); context.canvas.width++; };
+let draws = drawCalls;
+scroll(mockDocument, 'smooth');
+assert.equal(drawCalls, draws, 'scrolling does not draw extra frames during playback');
+context.syncLayout = refitLayout;
+scroll(mockDocument, 'balanced');
+assert.equal(drawCalls, ++draws, 'a refitted canvas does not wait for the next frame');
+timers.at(-1)();
+context.syncLayout = mockSyncLayout;
+third.paused = true;
+scroll(mockDocument, 'smooth');
+assert.equal(drawCalls, draws, 'scrolling does not repaint an unchanged paused image');
+context.status = 'no-video';
+context.rescan();
+assert.equal(drawCalls, ++draws, 'a returning paused player is repainted');
+context.status = 'ok';
+context.syncLayout = refitLayout;
+scroll(mockDocument, 'smooth');
+assert.equal(drawCalls, ++draws, 'a refitted paused canvas is repainted');
+context.syncLayout = mockSyncLayout;
 context.detachDiscoveryListeners();
 for (const type of ['play', 'playing', 'pause', 'ended'])
   assert.equal(documentListeners.get(type)?.size, 0, `disabling removes ${type} discovery listeners`);

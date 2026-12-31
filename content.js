@@ -10,8 +10,8 @@ if (typeof FiQuality === "undefined" && typeof require === "function") globalThi
  *
  * Canvas as a sibling immediately after <video> (same container):
  *  - DOM order places it ABOVE the video without fighting the site's z-index.
- *  - Scrolls/resizes with the player; while scrolling, the effect pauses to free
- *    the page compositor.
+ *  - Scrolls/resizes with the player. Effects stay on while scrolling; only the
+ *    "Balanced" browsing choice lowers the frame rate and render scale meanwhile.
  *  - pointer-events:none => clicks pass through; controls (siblings after the
  *    canvas) remain visible and clickable.
  *
@@ -142,7 +142,8 @@ function normalizeSettings(value = {}) {
     quality: ["auto", "high", "balanced", "performance"].includes(value.quality)
       ? value.quality
       : DEFAULT_SETTINGS.quality,
-    interaction: ["smooth", "balanced", "quality"].includes(value.interaction)
+    // "quality" was a separate choice until "smooth" kept the effects on too.
+    interaction: ["smooth", "balanced"].includes(value.interaction)
       ? value.interaction
       : DEFAULT_SETTINGS.interaction,
     bypassAt: ["never", "1080", "1440", "2160", "display"].includes(value.bypassAt)
@@ -447,7 +448,7 @@ const TAG = "[fv-enhancer]";
 const CANVAS_ID = "fv-enhancer-canvas";
 const COMPARE_LEFT_ID = "fv-enhancer-compare-left";
 const COMPARE_RIGHT_ID = "fv-enhancer-compare-right";
-const INTERACTION_PAUSE_MS = 450;
+const INTERACTION_PAUSE_MS = 140;
 const INTERACTION_PREVIEW_MS = 67;
 let canvas, gl, program, easuProgram, rcasProgram, ravuClassifyProgram, ravuStepProgram, ravuComposeProgram;
 let overlayInitPromise = null;
@@ -671,8 +672,7 @@ function isCurrentFeedSession(video, id = feedSessionId) {
 
 function canRender() {
   return settings.mode !== "off" && overlayVisible && hasVisibleVideo && !isSourceBypassed() &&
-    (!currentVideo || currentVideo !== blockedVideo) &&
-    (!scrolling || settings.interaction !== "smooth") && videoInViewport &&
+    (!currentVideo || currentVideo !== blockedVideo) && videoInViewport &&
     (typeof document === "undefined" || !document.hidden);
 }
 
@@ -2102,8 +2102,7 @@ function fiRenderMidToOut(phase, buffered = null, presentationTime) {
 }
 
 function fiAfterVideoUpload(video, direct = false) {
-  if (!settings.fiInfra || !gl ||
-      (scrolling && settings.interaction !== "quality")) return false;
+  if (!settings.fiInfra || !gl || scrolling) return false;
   if (settings.fiEngine === "ifrnet") {
     fiWarmGpu();
     if (!fiGpuEngine || fiGpuEngine.lost || fiGpuState !== "ready") {
@@ -3802,10 +3801,7 @@ function attachActivePageListeners() {
   if (videoResizeObserver && currentVideo) videoResizeObserver.observe(currentVideo);
   if (videoIntersectionObserver && currentVideo) videoIntersectionObserver.observe(currentVideo);
   window.addEventListener("resize", markDirty, { passive: true });
-  window.addEventListener("wheel", suspendOverlayForInteraction, { passive: true, capture: true });
-  window.addEventListener("touchmove", suspendOverlayForInteraction, { passive: true, capture: true });
   window.addEventListener("scroll", suspendOverlayForInteraction, { passive: true, capture: true });
-  window.addEventListener("keydown", suspendOverlayForNavigationKey, true);
   document.addEventListener("fullscreenchange", markDirty);
   document.addEventListener("visibilitychange", handleVisibilityChange);
 }
@@ -3817,10 +3813,7 @@ function detachActivePageListeners() {
   if (!activePageListeners) return;
   activePageListeners = false;
   window.removeEventListener("resize", markDirty);
-  window.removeEventListener("wheel", suspendOverlayForInteraction, true);
-  window.removeEventListener("touchmove", suspendOverlayForInteraction, true);
   window.removeEventListener("scroll", suspendOverlayForInteraction, true);
-  window.removeEventListener("keydown", suspendOverlayForNavigationKey, true);
   document.removeEventListener("fullscreenchange", markDirty);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
   if (videoResizeObserver) videoResizeObserver.disconnect();
@@ -4041,8 +4034,13 @@ function rescan() {
     activateRenderer(true);
     return;
   }
+  const width = canvas?.width, height = canvas?.height;
   if (currentVideo && layoutDirty) syncLayout();
-  if (currentVideo && currentVideo.paused && currentVideo.readyState >= 2) draw();
+  // A re-fit clears the canvas, so repaint at once. Otherwise repaint a paused
+  // image only when the overlay has to come back: scrolling rescans every frame.
+  const cleared = canvas?.width !== width || canvas?.height !== height;
+  if (currentVideo && currentVideo.readyState >= 2 &&
+      (cleared || (currentVideo.paused && status !== "ok"))) draw();
   schedule();
 }
 
@@ -4250,19 +4248,16 @@ function toggleOverlay() {
   return snapshot();
 }
 
-function suspendOverlayForNavigationKey(event) {
-  if (![
-    "ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ",
-  ].includes(event.key)) return;
-  suspendOverlayForInteraction();
-}
-
-function suspendOverlayForInteraction() {
+function suspendOverlayForInteraction(event) {
   if (stopped || settings.mode === "off" || !overlayVisible || !canvas ||
       (typeof document !== "undefined" && document.hidden)) return;
+  // Scrolling an unrelated pane, such as comments, must not disturb the player.
+  const target = event?.target;
+  if (target && target !== document && target !== window && !target.contains?.(currentVideo)) return;
   layoutDirty = true;
   scheduleRescan();
-  if (settings.interaction === "quality") return;
+  // Only "balanced" gives up frame rate and scale here; the default stays live.
+  if (settings.interaction !== "balanced") return;
   if (scrollResumeTimer !== null) clearTimeout(scrollResumeTimer);
   if (!scrolling) {
     scrolling = true;
@@ -4270,7 +4265,6 @@ function suspendOverlayForInteraction() {
     cancelScheduledFrame();
     resetFiPairState();
     resetVideoFrameHistory();
-    updateCanvasVisibility();
     schedule();
   }
   let resumeTimer = null;
@@ -4285,7 +4279,6 @@ function suspendOverlayForInteraction() {
     resetFiPairState();
     resetVideoFrameHistory();
     resetMetricWindow(performance.now());
-    updateCanvasVisibility();
     schedule();
   }, INTERACTION_PAUSE_MS);
   scrollResumeTimer = resumeTimer;
@@ -4398,7 +4391,8 @@ function selfCheck() {
   if (normalizeSettings({ mode: "passthrough" }).mode !== "off" ||
       normalizeSettings({ mode: "ravu" }).mode !== "ravu" ||
       normalizeSettings({ mode: "native" }).mode !== "native" ||
-      normalizeSettings({ interaction: "balanced" }).interaction !== "balanced") {
+      normalizeSettings({ interaction: "balanced" }).interaction !== "balanced" ||
+      normalizeSettings({ interaction: "quality" }).interaction !== "smooth") {
     throw new Error("selfCheck: passthrough or RAVU mode migration failed");
   }
   const defaults = normalizeSettings({});
