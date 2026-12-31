@@ -33,6 +33,12 @@ for browser in ['firefox','chromium']:
    assert entries['models/ifrnet.bin']==(ROOT/'models/ifrnet.bin').read_bytes()
    assert 'neural/background.js' not in entries and not any(n.startswith('third_party/framegen/') for n in entries)
    assert b'value="neural"'not in entries['popup.html'] and b'value="ifrnet"' in entries['popup.html']
+  if browser=='firefox':
+   # The gecko ID is the upstream store listing's, so without an update_url of our
+   # own Firefox takes updates from that listing and replaces this fork.
+   gecko=manifest['browser_specific_settings']['gecko']
+   assert gecko.get('update_url')=='https://raw.githubusercontent.com/3Nya3/video-enhancer/main/updates.json','Fork build would follow the store listing'
+   assert json.loads((ROOT/'updates.json').read_text())['addons'][gecko['id']]
   counts.append({'browser':browser,'edition':flavor,'files':len(entries),'result':'PASS'})
 for invalid in ['/* PERSONAL_ONLY_END */','/* PERSONAL_ONLY_BEGIN */','<!-- PERSONAL_ONLY_BEGIN --><!-- PERSONAL_ONLY_BEGIN --><!-- PERSONAL_ONLY_END -->']:
  try:p.strip_personal(invalid);raise AssertionError('Malformed marker accepted')
