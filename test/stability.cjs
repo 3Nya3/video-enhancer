@@ -142,9 +142,14 @@ const root = path.resolve(__dirname, '..');
       applySettings({ ...settings, interaction: 'smooth' });
       suspendOverlayForInteraction();
     });
-    assert.equal(await page.evaluate(() => canvas.style.visibility), 'hidden');
+    assert.equal(await page.evaluate(() => canvas.style.visibility), 'visible');
+    await page.evaluate(() => {
+      const field = document.createElement('input');document.body.append(field);field.focus();
+    });
+    await page.keyboard.press('Space');
+    assert.equal(await page.evaluate(() => canvas.style.visibility), 'visible');
     await page.waitForFunction(() => !scrolling && status === 'ok' && canvas.style.visibility === 'visible');
-    console.log('PASS: scrolling exposes native video instead of a frozen overlay');
+    console.log('PASS: scroll and typing preserve the active overlay');
 
     await page.evaluate(() => {
       const upload = gl.texSubImage2D.bind(gl);

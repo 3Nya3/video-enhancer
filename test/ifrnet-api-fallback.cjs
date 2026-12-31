@@ -12,11 +12,11 @@ const setup=`
  let fiBufferedEpoch=0,fiHasHistory=false;const fiBufferedPairs=new Map();
  let fiDisplayRaf=null,fiNeuralResult=null,fiNeuralTarget=null,fiGpuReadySerial=-1,fiGpuBusy=false,fiMethod='skip',fiSkipReason='';
  const fiMeasureDisplay=()=>{},cancelFiMid=()=>{},cancelAnimationFrame=()=>{},log=()=>{};
- const counters={webgpu:0,webgl:0,analytic:0,captureMode:null,filteredSources:false,genericConcat:false,genericFlow:false};
+ const counters={webgpu:0,webgl:0,analytic:0,captureMode:null,filteredSources:false,screenMotion:false,genericConcat:false,genericFlow:false};
  function make(backend){return {backend,dimensions:{activeW:512,activeH:288},dead:false,whenLost:new Promise(()=>{}),destroy(){this.dead=true;}};}
  const gpu=make('webgpu'),legacy=make('webgl2'),analytic={...make('webgl2'),kind:'analytic'};
  const VENeuralClient={load:async()=>new Uint8Array(1)};
- const VENeuralWebGPU={create:async(...args)=>{counters.webgpu++;counters.captureMode=args[7]?.captureMode;counters.filteredSources=args[7]?.filteredSources;counters.genericConcat=args[7]?.genericConcat;counters.genericFlow=args[7]?.genericFlow;return gpu;}};
+ const VENeuralWebGPU={create:async(...args)=>{counters.webgpu++;counters.captureMode=args[7]?.captureMode;counters.filteredSources=args[7]?.filteredSources;counters.screenMotion=args[7]?.screenMotion;counters.genericConcat=args[7]?.genericConcat;counters.genericFlow=args[7]?.genericFlow;return gpu;}};
  const VENeuralRuntime={create:async()=>{counters.webgl++;return legacy;}};
  const FiAnalytic={create:async()=>{counters.analytic++;return analytic;}};
  globalThis.state=()=>({backend:fiGpuEngine?.backend,kind:fiGpuEngine?.kind,apiFailure:fiWebGpuFailure,modelFailure:fiNeuralFailure,
@@ -29,6 +29,7 @@ const harness=()=>{const c=vm.createContext({AbortController,navigator:{gpu:{}}}
  assert.equal(success.state().backend,'webgpu');assert.equal(success.state().webgl,0);
  assert.equal(success.state().captureMode,'snapshot','shipping controller selects GPU-owned immutable video snapshots');
  assert.equal(success.state().filteredSources,true);assert.equal(success.state().genericConcat,true,'shipping controller reuses concatenation programs');
+ assert.equal(success.state().screenMotion,true,'shipping controller keeps text readable in snapshot synthesis');
  assert.equal(success.state().genericFlow,true,'shipping controller shares flow warp and refinement programs across scales and directions');
  vm.runInContext("fiUseClassicFallback(fiGpuEngine,new Error('device unavailable'))",success);await tick();
  assert.equal(success.state().backend,'webgl2');assert.equal(success.state().kind,'ifrnet');

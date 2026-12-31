@@ -201,11 +201,14 @@ function harness(options={}){
  let settings={mode:'off',fiEngine:'ifrnet',fiInfra:false},videos=[{readyState:4,paused:true,ended:false}],storageChange,mutation,pagehide,autoAdapters=0,autoRequests=0,disconnects=0,observes=0;
  const autoDevice=probeDevice({lost:new Promise(()=>{}),destroy(){this.dead=true;}});
  const document={querySelector:()=>videos[0]||null,querySelectorAll:()=>videos};
- const auto=vm.createContext({document,GPUBufferUsage:usage,setTimeout,clearTimeout,navigator:{gpu:{requestAdapter:async()=>{autoAdapters++;return {requestDevice:async()=>{autoRequests++;return autoDevice;}};}}},
+ const auto=vm.createContext({location:{hostname:'example.com'},document,GPUBufferUsage:usage,setTimeout,clearTimeout,navigator:{gpu:{requestAdapter:async()=>{autoAdapters++;return {requestDevice:async()=>{autoRequests++;return autoDevice;}};}}},
   MutationObserver:class {constructor(fn){mutation=fn;}observe(){observes++;}disconnect(){disconnects++;}},
   browser:{storage:{local:{get:async()=>settings},onChanged:{addListener:fn=>{storageChange=fn;}}}},
   addEventListener:(name,fn)=>{if(name==='pagehide')pagehide=fn;}});
  vm.runInContext(source,auto);await tick();assert.equal(autoAdapters,0,'Disabled mode never prepares a device even when video is present');assert.equal(autoRequests,0);
+ settings={mode:'ravu',fiEngine:'ifrnet',fiInfra:true,'site:example.com':{mode:'off'}};
+ storageChange({mode:{},fiInfra:{}},'local');await tick();
+ assert.equal(autoAdapters,0,'a site override prevents shared device preparation');
  videos=[];
  settings={mode:'ravu',fiEngine:'ifrnet',fiInfra:false};storageChange({mode:{}},'local');await tick();
  assert.equal(autoAdapters,0,'spatial-only mode waits until a video element exists');assert.equal(autoRequests,0);
@@ -240,6 +243,14 @@ function harness(options={}){
  assert.ok(engineDevice.buffers.length>0&&engineDevice.buffers.every(buffer=>buffer.destroyed));
  assert.equal(engineContext.VENeuralDevice.status.leases,0);
  enginePagehide({persisted:false});assert.equal(engineDevice.dead,true);
+ let siteSettings={mode:'off',fiEngine:'ifrnet',fiInfra:false},siteStorageChange,siteAdapters=0;
+ const siteContext=vm.createContext({location:{hostname:'example.com'},document:{querySelector:()=>({}),querySelectorAll:()=>[{readyState:0}]},setTimeout,clearTimeout,
+  navigator:{gpu:{requestAdapter:async()=>{siteAdapters++;return null;}}},
+  browser:{storage:{local:{get:async()=>siteSettings},onChanged:{addListener:fn=>{siteStorageChange=fn;}}}}});
+ vm.runInContext(source,siteContext);await tick();assert.equal(siteAdapters,0);
+ siteSettings={...siteSettings,'site:example.com':{mode:'ravu'}};
+ siteStorageChange({'site:other.example':{}},'local');await tick();assert.equal(siteAdapters,0,'another site is not ours');
+ siteStorageChange({'site:example.com':{}},'local');await tick();assert.equal(siteAdapters,1,'turning effects on for this site alone prepares the adapter');
  let liveSettings={mode:'rcas',fiEngine:'ifrnet',fiInfra:false},liveStorageChange,livePagehide,liveAdapters=0,liveRequests=0,liveObserves=0,liveDisconnects=0;
  const liveVideos=[{readyState:4,paused:true,ended:false},{readyState:4,paused:false,ended:false}],liveDevice=probeDevice({lost:new Promise(()=>{}),destroy(){this.dead=true;}});
  const liveContext=vm.createContext({document:{querySelector:()=>liveVideos[0]||null,querySelectorAll:()=>liveVideos},GPUBufferUsage:usage,setTimeout,clearTimeout,

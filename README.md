@@ -6,6 +6,7 @@ Make video look smoother and sharper directly in your browser. Video Enhancer ca
 - **Smoother motion:** GPU frame interpolation with a stable buffered presentation clock.
 - **Local and private:** frames stay in the browser; no video upload, telemetry, or remote processing.
 - **Simple:** install the extension, open a video, and enable the controls from the popup.
+- **Per-site settings:** changes apply to all sites by default. Under **Apply to** in the popup, choose the current site to give it its own copy, kept in local extension storage; choosing **All sites** deletes that copy and returns to the shared settings. A player embedded in another page follows the page in the address bar, or the shared settings if it cannot tell which page that is. Compare, the test outline and the motion debug view are always shared.
 
 Feed navigation is handled as a continuous compositor. Each video source gets
 its own session, stale frame callbacks and neural results are rejected when a
@@ -61,7 +62,7 @@ of delay. Fully completed
 encoder features can serve the next adjacent pair even if its predecessor's
 decoder misses its deadline; partially computed features are never reused.
 
-IFRNet-S is the default interpolation engine in the Store build. WebGL2 runs the same bundled model when WebGPU is unavailable; Analytic Flow is the fallback when neural inference cannot run. Results depend on the browser, GPU, source video and motion complexity. Occlusions, scene cuts and very fast movement can still produce artifacts.
+IFRNet-S is the default interpolation engine in the Store build. WebGL2 runs the same bundled model when WebGPU is unavailable; Analytic Flow is the fallback when neural inference cannot run. Keeping moving text readable needs the WebGPU backend, which Firefox can currently run only on Windows; **Advanced → Motion method** in the popup shows the backend in use. Results depend on the browser, GPU, source video and motion complexity. Occlusions, scene cuts and very fast movement can still produce artifacts.
 
 [Install for Firefox](https://addons.mozilla.org/en-US/firefox/addon/video-enhancer-for-firefox/) · [Download releases](https://github.com/treeks12/video-enhancer/releases) · [Project website](https://treeks12.github.io/video-enhancer/)
 

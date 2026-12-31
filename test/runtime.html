@@ -51,8 +51,6 @@
   let resized = false;
   let scrollStarted = false;
   let scrollStartedAt = 0;
-  let scrollTimerExtended = false;
-  let sawHiddenDuringScroll = false;
   let offscreenStartedAt = 0;
   let sawHiddenOffscreen = false;
   let returningOnscreen = false;
@@ -68,7 +66,8 @@
       video.style.height = "450px";
       return;
     }
-    if (overlay.style.width !== "800px" || overlay.style.height !== "450px") return;
+    if (!offscreenStartedAt &&
+        (overlay.style.width !== "800px" || overlay.style.height !== "450px")) return;
     if (!scrollStarted) {
       scrollStarted = true;
       scrollStartedAt = performance.now();
@@ -76,19 +75,11 @@
       setTimeout(() => window.scrollTo(0, 760), 80);
       return;
     }
-    if (!sawHiddenDuringScroll) {
-      if (overlay.style.visibility === "hidden") sawHiddenDuringScroll = true;
-      return;
+    if (!offscreenStartedAt && overlay.style.visibility !== "visible") {
+      clearInterval(check);
+      throw new Error("overlay was hidden while scrolling");
     }
-    if (!scrollTimerExtended) {
-      if (performance.now() - scrollStartedAt < 220) return;
-      if (overlay.style.visibility !== "hidden") {
-        throw new Error("overlay returned during continuous scrolling");
-      }
-      scrollTimerExtended = true;
-      return;
-    }
-    if (!offscreenStartedAt && overlay.style.visibility !== "visible") return;
+    if (performance.now() - scrollStartedAt < 220) return;
     if (!offscreenStartedAt) {
       offscreenStartedAt = performance.now();
       window.scrollTo(0, 1800);
@@ -96,7 +87,7 @@
     }
     if (!sawHiddenOffscreen) {
       if (performance.now() - offscreenStartedAt > 300 &&
-          overlay.style.visibility === "hidden") {
+          (overlay.style.visibility === "hidden" || overlay.style.width === "0px")) {
       sawHiddenOffscreen = true;
       returningOnscreen = true;
         window.scrollTo(0, 700);

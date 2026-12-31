@@ -10,8 +10,8 @@ if (typeof FiQuality === "undefined" && typeof require === "function") globalThi
  *
  * Canvas as a sibling immediately after <video> (same container):
  *  - DOM order places it ABOVE the video without fighting the site's z-index.
- *  - Scrolls/resizes with the player; while scrolling, the effect pauses to free
- *    the page compositor.
+ *  - Scrolls/resizes with the player. Effects stay on while scrolling; only the
+ *    "Balanced" browsing choice lowers the frame rate and render scale meanwhile.
  *  - pointer-events:none => clicks pass through; controls (siblings after the
  *    canvas) remain visible and clickable.
  *
@@ -142,7 +142,8 @@ function normalizeSettings(value = {}) {
     quality: ["auto", "high", "balanced", "performance"].includes(value.quality)
       ? value.quality
       : DEFAULT_SETTINGS.quality,
-    interaction: ["smooth", "balanced", "quality"].includes(value.interaction)
+    // "quality" was a separate choice until "smooth" kept the effects on too.
+    interaction: ["smooth", "balanced"].includes(value.interaction)
       ? value.interaction
       : DEFAULT_SETTINGS.interaction,
     bypassAt: ["never", "1080", "1440", "2160", "display"].includes(value.bypassAt)
@@ -447,7 +448,7 @@ const TAG = "[fv-enhancer]";
 const CANVAS_ID = "fv-enhancer-canvas";
 const COMPARE_LEFT_ID = "fv-enhancer-compare-left";
 const COMPARE_RIGHT_ID = "fv-enhancer-compare-right";
-const INTERACTION_PAUSE_MS = 450;
+const INTERACTION_PAUSE_MS = 140;
 const INTERACTION_PREVIEW_MS = 67;
 let canvas, gl, program, easuProgram, rcasProgram, ravuClassifyProgram, ravuStepProgram, ravuComposeProgram;
 let overlayInitPromise = null;
@@ -671,8 +672,7 @@ function isCurrentFeedSession(video, id = feedSessionId) {
 
 function canRender() {
   return settings.mode !== "off" && overlayVisible && hasVisibleVideo && !isSourceBypassed() &&
-    (!currentVideo || currentVideo !== blockedVideo) &&
-    (!scrolling || settings.interaction !== "smooth") && videoInViewport &&
+    (!currentVideo || currentVideo !== blockedVideo) && videoInViewport &&
     (typeof document === "undefined" || !document.hidden);
 }
 
@@ -801,6 +801,7 @@ function ensureCompareLabels() {
 
 function positionCompareLabels(left, top, width) {
   if (!compareLeftEl || !compareRightEl) return;
+  compareLeftEl.style.position = compareRightEl.style.position = canvas.style.position;
   const leftPx = `${left + 8}px`;
   const topPx = `${top + 8}px`;
   const rightPx = `${left + width * 0.5 + 8}px`;
@@ -1329,7 +1330,7 @@ function fiWarmGpu() {
         if (generation !== fiGpuGeneration || controller.signal.aborted || !gl || !currentVideo?.videoWidth) return null;
         let engine = null;
         if (!fiWebGpuFailure && typeof VENeuralWebGPU !== "undefined" && globalThis.navigator?.gpu) {
-          try { engine = await VENeuralWebGPU.create(gl, bytes, width, height, profile, 0, controller.signal, {captureMode:"snapshot",filteredSources:true,genericConcat:true,genericFlow:true,stagedStorage:true}); }
+          try { engine = await VENeuralWebGPU.create(gl, bytes, width, height, profile, 0, controller.signal, {captureMode:"snapshot",filteredSources:true,screenMotion:true,genericConcat:true,genericFlow:true,stagedStorage:true}); }
           catch (error) {
             if (controller.signal.aborted || error.name === "AbortError") throw error;
             if (generation === fiGpuGeneration) fiWebGpuFailure = String(error.message || error);
@@ -2102,8 +2103,7 @@ function fiRenderMidToOut(phase, buffered = null, presentationTime) {
 }
 
 function fiAfterVideoUpload(video, direct = false) {
-  if (!settings.fiInfra || !gl ||
-      (scrolling && settings.interaction !== "quality")) return false;
+  if (!settings.fiInfra || !gl || scrolling) return false;
   if (settings.fiEngine === "ifrnet") {
     fiWarmGpu();
     if (!fiGpuEngine || fiGpuEngine.lost || fiGpuState !== "ready") {
@@ -2895,6 +2895,17 @@ function videoObjectRect(width, height, naturalWidth, naturalHeight, fit, positi
   return { x, y, width: w, height: h };
 }
 
+// True for a fixed video that stays put while the page scrolls. Inside a
+// transformed ancestor it is placed relative to that instead, and scrolls.
+function fixedToViewport(video) {
+  const style = getComputedStyle(video), rect = video.getBoundingClientRect();
+  // Centred videos are often shifted by a transform of their own.
+  const [, x, y] = /^matrix\(1, 0, 0, 1, (.+), (.+)\)$/.exec(style.transform) || [0, 0, 0];
+  return style.position === "fixed" &&
+    Math.abs(rect.left - x - parseFloat(style.left) - parseFloat(style.marginLeft)) < 1 &&
+    Math.abs(rect.top - y - parseFloat(style.top) - parseFloat(style.marginTop)) < 1;
+}
+
 function videoOverlayGeometry(video, overlay) {
   const style = getComputedStyle(video), rect = video.getBoundingClientRect();
   const px = value => parseFloat(value) || 0;
@@ -2910,9 +2921,10 @@ function videoOverlayGeometry(video, overlay) {
   const image = videoObjectRect(width, height, video.videoWidth, video.videoHeight, style.objectFit || "fill", style.objectPosition);
   const screenLeft = rect.left + (px(style.borderLeftWidth) + px(style.paddingLeft) + image.x) * videoScaleX;
   const screenTop = rect.top + (px(style.borderTopWidth) + px(style.paddingTop) + image.y) * videoScaleY;
-  let containing = overlay.offsetParent;
-  if (!containing && overlay.style?.display === "none") {
-    // display:none removes offsetParent, including during scroll/buffering.
+  const pinned = overlay.style?.position === "fixed";
+  let containing = pinned ? null : overlay.offsetParent;
+  if (!containing && !pinned && overlay.style?.display === "none") {
+    // display:none removes offsetParent, including during buffering.
     // Measure without painting, then restore the current visibility policy.
     const display = overlay.style.display, visibility = overlay.style.visibility;
     try {
@@ -2924,7 +2936,7 @@ function videoOverlayGeometry(video, overlay) {
       overlay.style.visibility = visibility;
     }
   }
-  let originX = -window.scrollX, originY = -window.scrollY, scaleX = 1, scaleY = 1;
+  let originX = pinned ? 0 : -window.scrollX, originY = pinned ? 0 : -window.scrollY, scaleX = 1, scaleY = 1;
   if (containing) {
     const parentStyle = getComputedStyle(containing);
     const initialBlock = containing === document.body && parentStyle.position === "static" &&
@@ -2981,6 +2993,10 @@ function syncLayout() {
   const parent = currentVideo.parentElement;
   if (!parent) return;
   if (canvas.parentNode !== parent) attachCanvasTo(currentVideo);
+  // Browsers scroll the page before the next layout sync, and an absolute
+  // canvas would visibly move away from a fixed video with it.
+  const position = fixedToViewport(currentVideo) ? "fixed" : "absolute";
+  if (canvas.style.position !== position) canvas.style.position = position;
   const image = videoOverlayGeometry(currentVideo, canvas);
   if (!image) return;
   const { left, top } = image;
@@ -3802,10 +3818,7 @@ function attachActivePageListeners() {
   if (videoResizeObserver && currentVideo) videoResizeObserver.observe(currentVideo);
   if (videoIntersectionObserver && currentVideo) videoIntersectionObserver.observe(currentVideo);
   window.addEventListener("resize", markDirty, { passive: true });
-  window.addEventListener("wheel", suspendOverlayForInteraction, { passive: true, capture: true });
-  window.addEventListener("touchmove", suspendOverlayForInteraction, { passive: true, capture: true });
   window.addEventListener("scroll", suspendOverlayForInteraction, { passive: true, capture: true });
-  window.addEventListener("keydown", suspendOverlayForNavigationKey, true);
   document.addEventListener("fullscreenchange", markDirty);
   document.addEventListener("visibilitychange", handleVisibilityChange);
 }
@@ -3817,10 +3830,7 @@ function detachActivePageListeners() {
   if (!activePageListeners) return;
   activePageListeners = false;
   window.removeEventListener("resize", markDirty);
-  window.removeEventListener("wheel", suspendOverlayForInteraction, true);
-  window.removeEventListener("touchmove", suspendOverlayForInteraction, true);
   window.removeEventListener("scroll", suspendOverlayForInteraction, true);
-  window.removeEventListener("keydown", suspendOverlayForNavigationKey, true);
   document.removeEventListener("fullscreenchange", markDirty);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
   if (videoResizeObserver) videoResizeObserver.disconnect();
@@ -3984,6 +3994,7 @@ function rescan() {
     status = "no-video";
     layoutDirty = true;
     hideCanvas();
+    updateCanvasVisibility(); // stay hidden on return until a fresh frame is drawn
     const changed = observeVideoLayout(false, videos), previousObserver = videoIntersectionObserver;
     const observer = ensureVideoIntersectionObserver();
     // Re-observing an intersecting CSS-hidden player emits another initial
@@ -4041,8 +4052,14 @@ function rescan() {
     activateRenderer(true);
     return;
   }
+  const width = canvas?.width, height = canvas?.height;
   if (currentVideo && layoutDirty) syncLayout();
-  if (currentVideo && currentVideo.paused && currentVideo.readyState >= 2) draw();
+  // A re-fit clears the canvas, so repaint at once. Otherwise repaint a paused
+  // image only when the overlay has to come back: scrolling rescans every frame.
+  // Unless the status is "ok", the texture is from before the video left the view.
+  const cleared = canvas?.width !== width || canvas?.height !== height;
+  if (currentVideo && currentVideo.readyState >= 2 &&
+      (cleared || (currentVideo.paused && status !== "ok"))) draw({ newVideoFrame: status !== "ok" });
   schedule();
 }
 
@@ -4135,17 +4152,57 @@ function applySettings(value) {
   if (modeChanged && canvas) flashModeChange();
 }
 
+// Settings saved for one site live in one entry, "site:<hostname>". Keys it
+// lacks inherit the shared settings. These keys are shared by every site.
+const sharedOnlyKeys = ["compare", "outline", "fiDebug", "fiModelRevision", "fiNeuralRevision"];
+
+// The site is the page in the address bar, also inside an embedded player.
+// A frame that cannot tell (Firefox before 148, opaque pages) has no site.
+function pageSite(view) {
+  try {
+    if (view.top === view) return view.location.hostname || "";
+    const origins = view.location.ancestorOrigins;
+    return new URL(origins[origins.length - 1]).hostname;
+  } catch (error) {
+    return "";
+  }
+}
+const siteHost = typeof window === "undefined" ? "" : pageSite(window);
+const siteKey = siteHost && "site:" + siteHost;
+let sharedSettings = { ...DEFAULT_SETTINGS };
+let siteSettings = null;
+
+function activeScope() {
+  return siteSettings ? "site" : "global";
+}
+
+function activeProfile() {
+  const own = { ...siteSettings };
+  for (const key of sharedOnlyKeys) delete own[key];
+  return { ...sharedSettings, ...own };
+}
+
 function loadSettings() {
   ext.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
-    const next = { ...settings };
+    const previous = activeProfile();
+    if (siteKey && changes[siteKey]) siteSettings = changes[siteKey].newValue ?? null;
     for (const key of Object.keys(DEFAULT_SETTINGS)) {
-      if (changes[key]) next[key] = changes[key].newValue;
+      if (changes[key]) sharedSettings[key] = changes[key].newValue ?? DEFAULT_SETTINGS[key];
     }
-    applySettings(next);
+    // Apply only what changed for this page, so that a slider preview that is
+    // not stored yet survives changes to other settings.
+    const profile = activeProfile();
+    const changed = Object.keys(DEFAULT_SETTINGS).filter((key) => profile[key] !== previous[key]);
+    if (!changed.length) return;
+    applySettings({ ...settings, ...Object.fromEntries(changed.map((key) => [key, profile[key]])) });
   });
-  return ext.storage.local.get(DEFAULT_SETTINGS)
-    .then(applySettings)
+  return ext.storage.local.get(siteKey ? { ...DEFAULT_SETTINGS, [siteKey]: null } : DEFAULT_SETTINGS)
+    .then(({ [siteKey]: own, ...shared }) => {
+      siteSettings = own ?? null;
+      sharedSettings = shared;
+      applySettings(activeProfile());
+    })
     .catch((error) => {
       log("could not load preferences:", error);
     })
@@ -4186,6 +4243,8 @@ function snapshot() {
       ? "video frame"
       : "display refresh",
     settings: { ...settings },
+    site: siteHost,
+    scope: activeScope(),
     metrics: { ...metricReport, gpuSupported: Boolean(timerExt) },
     feed: feedSessionManager?.snapshot?.() || (currentVideo ? { id: feedSessionId, active: true } : null),
     fi: {
@@ -4250,19 +4309,16 @@ function toggleOverlay() {
   return snapshot();
 }
 
-function suspendOverlayForNavigationKey(event) {
-  if (![
-    "ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ",
-  ].includes(event.key)) return;
-  suspendOverlayForInteraction();
-}
-
-function suspendOverlayForInteraction() {
+function suspendOverlayForInteraction(event) {
   if (stopped || settings.mode === "off" || !overlayVisible || !canvas ||
       (typeof document !== "undefined" && document.hidden)) return;
+  // Scrolling an unrelated pane, such as comments, must not disturb the player.
+  const target = event?.target;
+  if (target && target !== document && target !== window && !target.contains?.(currentVideo)) return;
   layoutDirty = true;
   scheduleRescan();
-  if (settings.interaction === "quality") return;
+  // Only "balanced" gives up frame rate and scale here; the default stays live.
+  if (settings.interaction !== "balanced") return;
   if (scrollResumeTimer !== null) clearTimeout(scrollResumeTimer);
   if (!scrolling) {
     scrolling = true;
@@ -4270,7 +4326,6 @@ function suspendOverlayForInteraction() {
     cancelScheduledFrame();
     resetFiPairState();
     resetVideoFrameHistory();
-    updateCanvasVisibility();
     schedule();
   }
   let resumeTimer = null;
@@ -4285,7 +4340,6 @@ function suspendOverlayForInteraction() {
     resetFiPairState();
     resetVideoFrameHistory();
     resetMetricWindow(performance.now());
-    updateCanvasVisibility();
     schedule();
   }, INTERACTION_PAUSE_MS);
   scrollResumeTimer = resumeTimer;
@@ -4323,6 +4377,9 @@ function runSpike() {
 
   ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message.type !== "string") return;
+    // Edits name the site they were made for. A frame with another site, or
+    // none, keeps its own settings and learns of shared changes from storage.
+    if (message.site !== undefined && message.site !== siteHost) return;
     let state = null;
     if (message.type === "fv-status") {
       state = snapshot();
@@ -4330,6 +4387,10 @@ function runSpike() {
       state = toggleOverlay();
     } else if (message.type === "fv-settings") {
       applySettings({ ...settings, ...message.settings });
+      state = snapshot();
+    } else if (message.type === "fv-profile") {
+      siteSettings = message.settings ?? null;
+      applySettings(activeProfile());
       state = snapshot();
     }
     if (!state) return;
@@ -4398,7 +4459,8 @@ function selfCheck() {
   if (normalizeSettings({ mode: "passthrough" }).mode !== "off" ||
       normalizeSettings({ mode: "ravu" }).mode !== "ravu" ||
       normalizeSettings({ mode: "native" }).mode !== "native" ||
-      normalizeSettings({ interaction: "balanced" }).interaction !== "balanced") {
+      normalizeSettings({ interaction: "balanced" }).interaction !== "balanced" ||
+      normalizeSettings({ interaction: "quality" }).interaction !== "smooth") {
     throw new Error("selfCheck: passthrough or RAVU mode migration failed");
   }
   const defaults = normalizeSettings({});

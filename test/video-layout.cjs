@@ -7,7 +7,7 @@ assert.ok(start>0&&end>start);
 const body={},win={scrollX:0,scrollY:0,devicePixelRatio:1};
 let aligned=0;
 const ctx=vm.createContext({window:win,document:{body},getComputedStyle:e=>e.computed,
- stopped:false,currentVideo:null,canvas:null,layoutDirty:true,targetWidth:0,targetHeight:0,
+ stopped:false,currentVideo:null,canvas:null,layoutDirty:true,lastIntrinsicSize:'',targetWidth:0,targetHeight:0,
  settings:{quality:'high',compare:false},renderScale:1,effectiveRenderScale:()=>1,
  fiGpuEngine:{compositor:{align(){aligned++;}}},attachCanvasTo(){throw Error('unexpected reparent');}});
 vm.runInContext(source.slice(start,end),ctx);
@@ -58,6 +58,18 @@ ctx.currentVideo=v;ctx.canvas=canvas;ctx.syncLayout();assert.equal(canvas.width,
 v.getBoundingClientRect=()=>({left:0,top:0,width:800,height:450});v.computed.width='800px';v.computed.height='450px';ctx.layoutDirty=true;ctx.syncLayout();
 assert.equal(canvas.width,600);assert.equal(canvas.height,450);assert.equal(canvas.style.left,'100px');assert.equal(aligned,2);
 ctx.syncLayout();assert.equal(aligned,2,'clean layout does not repeat work');
+// The page scrolls under a viewport-fixed video. Its canvas must be fixed too,
+// or browsers show it moving with the page until the next layout sync.
+const pin=(style,bounds)=>{const pinned=video({position:'fixed',left:'30px',top:'40px',marginLeft:'0px',marginTop:'0px',...style},{width:1600,height:900,...bounds});
+ pinned.parentElement=container;ctx.currentVideo=pinned;ctx.layoutDirty=true;ctx.syncLayout();
+ const {position,left,top}=canvas.style;return {position,left,top};};
+for(const scrollY of [0,120]){win.scrollY=scrollY;
+ assert.deepEqual(pin({},{left:30,top:40}),{position:'fixed',left:'230px',top:'40px'},'page scroll does not move a pinned canvas');}
+assert.equal(pin({transform:'matrix(1, 0, 0, 1, -800, -450)'},{left:-770,top:-410}).position,'fixed','a centring transform of its own does not unpin it');
+// A transformed ancestor contains fixed children, so they scroll like absolute ones.
+assert.deepEqual(pin({},{left:30,top:-80}),{position:'absolute',left:'230px',top:'40px'});
+assert.equal(pin({position:'sticky'},{left:30,top:40}).position,'absolute');
+win.scrollY=0;ctx.currentVideo=v;
 console.log('PASS: video layout preserves object fit, position, clipping, transformed/scrolled containing blocks and paused resizing.');
 // display:none must not erase the real absolute containing block on resume.
 win.scrollX=77;win.scrollY=123;
