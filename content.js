@@ -801,6 +801,7 @@ function ensureCompareLabels() {
 
 function positionCompareLabels(left, top, width) {
   if (!compareLeftEl || !compareRightEl) return;
+  compareLeftEl.style.position = compareRightEl.style.position = canvas.style.position;
   const leftPx = `${left + 8}px`;
   const topPx = `${top + 8}px`;
   const rightPx = `${left + width * 0.5 + 8}px`;
@@ -2894,6 +2895,17 @@ function videoObjectRect(width, height, naturalWidth, naturalHeight, fit, positi
   return { x, y, width: w, height: h };
 }
 
+// True for a fixed video that stays put while the page scrolls. Inside a
+// transformed ancestor it is placed relative to that instead, and scrolls.
+function fixedToViewport(video) {
+  const style = getComputedStyle(video), rect = video.getBoundingClientRect();
+  // Centred videos are often shifted by a transform of their own.
+  const [, x, y] = /^matrix\(1, 0, 0, 1, (.+), (.+)\)$/.exec(style.transform) || [0, 0, 0];
+  return style.position === "fixed" &&
+    Math.abs(rect.left - x - parseFloat(style.left) - parseFloat(style.marginLeft)) < 1 &&
+    Math.abs(rect.top - y - parseFloat(style.top) - parseFloat(style.marginTop)) < 1;
+}
+
 function videoOverlayGeometry(video, overlay) {
   const style = getComputedStyle(video), rect = video.getBoundingClientRect();
   const px = value => parseFloat(value) || 0;
@@ -2909,9 +2921,10 @@ function videoOverlayGeometry(video, overlay) {
   const image = videoObjectRect(width, height, video.videoWidth, video.videoHeight, style.objectFit || "fill", style.objectPosition);
   const screenLeft = rect.left + (px(style.borderLeftWidth) + px(style.paddingLeft) + image.x) * videoScaleX;
   const screenTop = rect.top + (px(style.borderTopWidth) + px(style.paddingTop) + image.y) * videoScaleY;
-  let containing = overlay.offsetParent;
-  if (!containing && overlay.style?.display === "none") {
-    // display:none removes offsetParent, including during scroll/buffering.
+  const pinned = overlay.style?.position === "fixed";
+  let containing = pinned ? null : overlay.offsetParent;
+  if (!containing && !pinned && overlay.style?.display === "none") {
+    // display:none removes offsetParent, including during buffering.
     // Measure without painting, then restore the current visibility policy.
     const display = overlay.style.display, visibility = overlay.style.visibility;
     try {
@@ -2923,7 +2936,7 @@ function videoOverlayGeometry(video, overlay) {
       overlay.style.visibility = visibility;
     }
   }
-  let originX = -window.scrollX, originY = -window.scrollY, scaleX = 1, scaleY = 1;
+  let originX = pinned ? 0 : -window.scrollX, originY = pinned ? 0 : -window.scrollY, scaleX = 1, scaleY = 1;
   if (containing) {
     const parentStyle = getComputedStyle(containing);
     const initialBlock = containing === document.body && parentStyle.position === "static" &&
@@ -2980,6 +2993,10 @@ function syncLayout() {
   const parent = currentVideo.parentElement;
   if (!parent) return;
   if (canvas.parentNode !== parent) attachCanvasTo(currentVideo);
+  // Browsers scroll the page before the next layout sync, and an absolute
+  // canvas would visibly move away from a fixed video with it.
+  const position = fixedToViewport(currentVideo) ? "fixed" : "absolute";
+  if (canvas.style.position !== position) canvas.style.position = position;
   const image = videoOverlayGeometry(currentVideo, canvas);
   if (!image) return;
   const { left, top } = image;
