@@ -295,12 +295,12 @@ function render(state) {
   $("#cpu").textContent = finite(metrics.cpuMs) ? `${fixed(metrics.cpuMs,2)} ms` : "—";
   $("#gpu").textContent = finite(metrics.gpuMs) ? `${fixed(metrics.gpuMs,2)} ms` : (metrics.gpuSupported ? "Measuring…" : "Timer unavailable");
   $("#decoder").textContent = finite(metrics.decoderMs) ? `${fixed(metrics.decoderMs,2)} ms` : "n/a";
-  const siteScope = state.scope === "site";
+  const siteNote = state.scope === "site" && "Saved for this site. Choosing All sites deletes these settings.";
   hint.textContent = bypassed ?
     "This source is at or above the bypass threshold — shown natively with no processing." :
     settings.fiInfra && number(state.fi?.presentationDelayMs) > 0 ?
-    `Saved ${siteScope ? "for this site" : "across tabs"} · ${milliseconds(state.fi.presentationDelayMs)} motion delay.` :
-    siteScope ? "Saved for this site. Compare and debug views stay shared across tabs." :
+    `${siteNote || "Saved across tabs ·"} ${milliseconds(state.fi.presentationDelayMs)} motion delay.` :
+    siteNote ? `${siteNote} Compare and debug views stay shared across tabs.` :
     "Saved for all sites without their own settings. Video stays on this device.";
 }
 
@@ -448,7 +448,8 @@ scope.addEventListener("change",() => {
   if (profile) for (const name of sharedOnlyKeys) delete profile[name];
   currentState = {...currentState, scope:scope.value};
   controlsLocked = true; // until the page answers, no edit may target the old scope
-  queueUpdate("fv-profile",profile,() => profile ? ext.storage.local.set({[key]:profile}) : ext.storage.local.remove(key));
+  queueUpdate("fv-profile",profile,() => profile ? ext.storage.local.set({[key]:profile}) : ext.storage.local.remove(key))
+    .then(() => scope.focus()); // locking the controls took the focus away
 });
 
 function cancelStrengthPreview() {

@@ -305,6 +305,7 @@ assert.ok(cancelFrameCalls > 0);
 assert.ok(cancelMidCalls > 0);
 assert.equal(context.canvas.style.width, '0');
 assert.equal(context.canvas.style.height, '0');
+assert.equal(context.canvas.style.visibility, 'hidden', 'a returning video shows itself, not the last drawn frame');
 assert.equal(modelVisible, false);
 assert.equal(context.fiGpuEngine, retainedModel);
 assert.equal(releaseCalls, 0, 'idle visibility does not destroy the model');

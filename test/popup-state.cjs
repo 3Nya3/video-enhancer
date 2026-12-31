@@ -49,6 +49,7 @@ class Element {
   }
   dispatch(name) { for(const callback of this.listeners.get(name)||[])callback({type:name,target:this}); }
   click() { if(!this.disabled)this.dispatch('click'); }
+  focus() { if(!this.disabled)this.focused=true; }
 }
 
 async function harness(initial=state(), store=false) {
@@ -306,13 +307,14 @@ async function harness(initial=state(), store=false) {
   assert.equal(scope.disabled,false);assert.equal(scoped.chip('modeChips','mode','ravu').disabled,false);
   assert.equal(scoped.messages.at(-1).type,'fv-settings','a failed switch never reaches the page');
 
-  choose('site');await scoped.settle();
+  scope.focused=false;choose('site');await scoped.settle();
+  assert.equal(scope.focused,true,'the choice gets the focus back that it lost while locked');
   assert.equal(scoped.node('feedback').hidden,true);
   assert.deepEqual(scoped.writes.at(-1),{[key]:profile},'the site starts from the settings in force, without the shared-only keys');
   assert.deepEqual(scoped.messages.at(-1),{type:'fv-profile',settings:profile,site:'news.example',report:true});
-  assert.equal(scope.value,'site');assert.match(scoped.node('hint').textContent,/Saved for this site.*33\.3 ms/);
+  assert.equal(scope.value,'site');assert.match(scoped.node('hint').textContent,/^Saved for this site\. Choosing All sites deletes these settings\..*33\.3 ms/);
   scoped.render(state({site:'news.example',scope:'site',settings:{fiInfra:false}}));
-  assert.match(scoped.node('hint').textContent,/^Saved for this site\. Compare and debug views stay shared/);
+  assert.match(scoped.node('hint').textContent,/^Saved for this site\. Choosing All sites deletes these settings\. Compare and debug views stay shared/);
   scoped.render(state({site:'news.example',scope:'site'}));
 
   // Every control saves to the chosen site and to nothing else.

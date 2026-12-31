@@ -3994,6 +3994,7 @@ function rescan() {
     status = "no-video";
     layoutDirty = true;
     hideCanvas();
+    updateCanvasVisibility(); // stay hidden on return until a fresh frame is drawn
     const changed = observeVideoLayout(false, videos), previousObserver = videoIntersectionObserver;
     const observer = ensureVideoIntersectionObserver();
     // Re-observing an intersecting CSS-hidden player emits another initial
