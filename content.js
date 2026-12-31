@@ -1329,7 +1329,7 @@ function fiWarmGpu() {
         if (generation !== fiGpuGeneration || controller.signal.aborted || !gl || !currentVideo?.videoWidth) return null;
         let engine = null;
         if (!fiWebGpuFailure && typeof VENeuralWebGPU !== "undefined" && globalThis.navigator?.gpu) {
-          try { engine = await VENeuralWebGPU.create(gl, bytes, width, height, profile, 0, controller.signal, {captureMode:"snapshot",filteredSources:true,genericConcat:true,genericFlow:true,stagedStorage:true}); }
+          try { engine = await VENeuralWebGPU.create(gl, bytes, width, height, profile, 0, controller.signal, {captureMode:"snapshot",filteredSources:true,screenMotion:true,genericConcat:true,genericFlow:true,stagedStorage:true}); }
           catch (error) {
             if (controller.signal.aborted || error.name === "AbortError") throw error;
             if (generation === fiGpuGeneration) fiWebGpuFailure = String(error.message || error);
