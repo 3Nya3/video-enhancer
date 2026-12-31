@@ -105,6 +105,7 @@ function renderControls(settings) {
   scope.disabled = controlsLocked || pendingUpdates > 0 || !site;
   scope.title = site;
   setText(scope.options[1],site || "This site");
+  setText($("#scopeNote"),scope.value === "site" ? "Choosing All sites deletes this site's settings." : "");
   setPressed(modeChips,"mode",mode);
   setPressed(qualityChips,"quality",settings.quality);
   setPressed(bypassChips,"bypass",settings.bypassAt);
@@ -295,7 +296,7 @@ function render(state) {
   $("#cpu").textContent = finite(metrics.cpuMs) ? `${fixed(metrics.cpuMs,2)} ms` : "—";
   $("#gpu").textContent = finite(metrics.gpuMs) ? `${fixed(metrics.gpuMs,2)} ms` : (metrics.gpuSupported ? "Measuring…" : "Timer unavailable");
   $("#decoder").textContent = finite(metrics.decoderMs) ? `${fixed(metrics.decoderMs,2)} ms` : "n/a";
-  const siteNote = state.scope === "site" && "Saved for this site. Choosing All sites deletes these settings.";
+  const siteNote = state.scope === "site" && "Saved for this site.";
   hint.textContent = bypassed ?
     "This source is at or above the bypass threshold — shown natively with no processing." :
     settings.fiInfra && number(state.fi?.presentationDelayMs) > 0 ?

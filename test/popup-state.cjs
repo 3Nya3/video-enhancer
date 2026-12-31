@@ -290,6 +290,9 @@ async function harness(initial=state(), store=false) {
   const scope=scoped.node('scope'),key='site:news.example',choose=value=>{scope.value=value;scope.dispatch('change');};
   scoped.shared=copy(scoped.state.settings);
   assert.equal(scope.disabled,false);assert.equal(scope.value,'global');
+  const scopeNote=scoped.node('scopeNote');
+  assert.equal(scope.getAttribute('aria-describedby'),'scopeNote');
+  assert.equal(scopeNote.textContent,'','All sites has nothing to warn about');
   assert.deepEqual(scope.options.map(option=>option.value),['global','site']);
   assert.equal(scope.options[1].textContent,'news.example','the choice names the actual site');
   scoped.chip('modeChips','mode','artcnn').click();await scoped.settle();
@@ -312,9 +315,14 @@ async function harness(initial=state(), store=false) {
   assert.equal(scoped.node('feedback').hidden,true);
   assert.deepEqual(scoped.writes.at(-1),{[key]:profile},'the site starts from the settings in force, without the shared-only keys');
   assert.deepEqual(scoped.messages.at(-1),{type:'fv-profile',settings:profile,site:'news.example',report:true});
-  assert.equal(scope.value,'site');assert.match(scoped.node('hint').textContent,/^Saved for this site\. Choosing All sites deletes these settings\..*33\.3 ms/);
+  assert.equal(scope.value,'site');assert.match(scoped.node('hint').textContent,/^Saved for this site\. 33\.3 ms/);
+  const deletes="Choosing All sites deletes this site's settings.";
+  assert.equal(scopeNote.textContent,deletes,'the warning stands next to the choice');
   scoped.render(state({site:'news.example',scope:'site',settings:{fiInfra:false}}));
-  assert.match(scoped.node('hint').textContent,/^Saved for this site\. Choosing All sites deletes these settings\. Compare and debug views stay shared/);
+  assert.match(scoped.node('hint').textContent,/^Saved for this site\. Compare and debug views stay shared/);
+  scoped.render(state({site:'news.example',scope:'site',bypassed:true}));
+  assert.match(scoped.node('hint').textContent,/bypass threshold/);
+  assert.equal(scopeNote.textContent,deletes,'the bypass message does not replace the warning');
   scoped.render(state({site:'news.example',scope:'site'}));
 
   // Every control saves to the chosen site and to nothing else.
@@ -380,7 +388,7 @@ async function harness(initial=state(), store=false) {
   choose('global');await scoped.settle();
   assert.deepEqual(scoped.writes.at(-1),{removed:key});assert.equal(key in scoped.saved,false);
   assert.deepEqual(scoped.messages.at(-1),{type:'fv-profile',settings:null,site:'news.example',report:true});
-  assert.equal(scope.value,'global');
+  assert.equal(scope.value,'global');assert.equal(scopeNote.textContent,'');
   assert.equal(scoped.chip('modeChips','mode','ravu').getAttribute('aria-pressed'),'true','the shared settings are back at once');
 
   // An embedded frame that cannot name its page must not decide the scope

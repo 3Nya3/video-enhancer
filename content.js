@@ -4056,9 +4056,10 @@ function rescan() {
   if (currentVideo && layoutDirty) syncLayout();
   // A re-fit clears the canvas, so repaint at once. Otherwise repaint a paused
   // image only when the overlay has to come back: scrolling rescans every frame.
+  // Unless the status is "ok", the texture is from before the video left the view.
   const cleared = canvas?.width !== width || canvas?.height !== height;
   if (currentVideo && currentVideo.readyState >= 2 &&
-      (cleared || (currentVideo.paused && status !== "ok"))) draw();
+      (cleared || (currentVideo.paused && status !== "ok"))) draw({ newVideoFrame: status !== "ok" });
   schedule();
 }
 

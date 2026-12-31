@@ -107,7 +107,7 @@ function makeVideo(id, parentElement, { left = 0, top = 0, width = 600, height =
 const rafQueue = new Map();
 let rafSequence = 0;
 let cancelFrameCalls = 0, cancelMidCalls = 0, pairResetCalls = 0, historyResetCalls = 0;
-let layoutSyncRequests = 0, drawCalls = 0, scheduleCalls = 0, activationCalls = [];
+let layoutSyncRequests = 0, drawCalls = 0, freshCapture = false, scheduleCalls = 0, activationCalls = [];
 let releaseCalls = 0, modelVisible = false, modelResetCalls = 0;
 let rescanCalls = 0;
 const body = makeNode('body');
@@ -221,7 +221,7 @@ const context = vm.createContext({
     context.schedule();
     return true;
   },
-  draw() { drawCalls++; },
+  draw(options) { drawCalls++; freshCapture = options?.newVideoFrame === true; },
   schedule() {
     scheduleCalls++;
     if (context.canRender()) {
@@ -422,6 +422,7 @@ assert.equal(context.effectiveRenderScale(), 1, 'Balanced restores the render sc
 
 // Scrolling rescans on every frame. Resizing the canvas clears it, so that needs
 // a repaint at once. Otherwise a paused image is repainted only when it comes back.
+// While the status is "ok" the last upload is current; a returning video needs a new one.
 mockDocument.videos = [third];
 const mockSyncLayout = context.syncLayout;
 const refitLayout = () => { mockSyncLayout(); context.canvas.width++; };
@@ -431,6 +432,11 @@ assert.equal(drawCalls, draws, 'scrolling does not draw extra frames during play
 context.syncLayout = refitLayout;
 scroll(mockDocument, 'balanced');
 assert.equal(drawCalls, ++draws, 'a refitted canvas does not wait for the next frame');
+assert.equal(freshCapture, false, 'a refit during playback reuses the uploaded frame');
+context.status = 'no-video';
+scroll(mockDocument, 'balanced');
+assert.equal(drawCalls, ++draws, 'a returning playing video is repainted when its canvas is refitted');
+assert.equal(freshCapture, true, 'a returning playing video does not show the frame from before it left');
 timers.at(-1)();
 context.syncLayout = mockSyncLayout;
 third.paused = true;
@@ -439,10 +445,12 @@ assert.equal(drawCalls, draws, 'scrolling does not repaint an unchanged paused i
 context.status = 'no-video';
 context.rescan();
 assert.equal(drawCalls, ++draws, 'a returning paused player is repainted');
+assert.equal(freshCapture, true, 'a returning paused player does not show the frame from before it left');
 context.status = 'ok';
 context.syncLayout = refitLayout;
 scroll(mockDocument, 'smooth');
 assert.equal(drawCalls, ++draws, 'a refitted paused canvas is repainted');
+assert.equal(freshCapture, false, 'an unchanged paused image is not uploaded again');
 context.syncLayout = mockSyncLayout;
 context.detachDiscoveryListeners();
 for (const type of ['play', 'playing', 'pause', 'ended'])
