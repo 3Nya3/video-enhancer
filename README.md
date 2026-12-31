@@ -84,6 +84,12 @@ On Windows, `./build.ps1` runs the same builder. Packages are written to `dist/`
 The Store edition bundles IFRNet-S and excludes the optional Personal Framegen
 backend. No model download is required for Store packages.
 
+This fork keeps the upstream add-on ID, so saved settings carry over when it is
+installed over the store version. The Firefox manifest sets its own `update_url`
+([updates.json](updates.json), which offers no updates) because Firefox would
+otherwise update the fork to the store release with the same ID. Install a new
+build through about:addons, "Install Add-on From File".
+
 ### Validation
 
 Requires Node.js for the logic tests and Python for packaging checks:
