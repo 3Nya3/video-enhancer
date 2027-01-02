@@ -263,7 +263,10 @@ function render(state) {
       title = !measured ? "Ready" : settings.mode === "native" ? "Original" : "Enhancing";
       tone = measured ? "ok" : "off";
       const size = state.canvasWidth && state.canvasHeight ? ` · ${state.canvasWidth}×${state.canvasHeight}` : "";
-      description = `${modeNames[settings.mode] || "Video"}${size}${measured ? "" : " · measuring playback"}`;
+      const name = state.upscaleSkipped
+        ? `Upscaling skipped at ${bypassOptionLabel(settings.bypassAt, state.bypassThreshold)}`
+        : modeNames[settings.mode] || "Video";
+      description = `${name}${size}${measured ? "" : " · measuring playback"}`;
     }
   }
   // A source at or above the bypass threshold is presented natively: no

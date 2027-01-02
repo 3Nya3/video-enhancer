@@ -320,6 +320,8 @@ async function harness(initial=state(), store=false) {
   assert.equal(scopeNote.textContent,deletes,'the warning stands next to the choice');
   scoped.render(state({site:'news.example',scope:'site',settings:{fiInfra:false}}));
   assert.match(scoped.node('hint').textContent,/^Saved for this site\. Compare and debug views stay shared/);
+  scoped.render(state({upscaleSkipped:true,settings:{bypassAt:'2160'}}));
+  assert.equal(scoped.node('detail').textContent,'Upscaling skipped at 4K · 1920×1080','a skipped upscaler is not named as running');
   scoped.render(state({site:'news.example',scope:'site',bypassed:true}));
   assert.match(scoped.node('hint').textContent,/bypass threshold/);
   assert.equal(scopeNote.textContent,deletes,'the bypass message does not replace the warning');
