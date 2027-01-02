@@ -74,8 +74,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   compare: false,
   quality: "high",
   interaction: "smooth",
-  // Sources at or above this intrinsic height are presented natively (no
-  // upscaling): "1080" | "1440" | "2160" | "display" (screen height) | "never".
+  // Sources at or above this intrinsic height are not upscaled (interpolation
+  // and the picture controls stay on):
+  // "1080" | "1440" | "2160" | "display" (screen height) | "never".
   bypassAt: "2160",
   // Frame interpolation (A/B toggles). Defaults: infra off; sub-options ready.
   fiInfra: false,
@@ -159,7 +160,7 @@ function normalizeSettings(value = {}) {
 }
 
 // --------------------------------------------------------------------------
-// Source-quality bypass (native presentation at or above a height)
+// Source-quality bypass (no upscaling at or above a height)
 // --------------------------------------------------------------------------
 
 // Threshold in source pixels: 1080/1440/2160 are literal heights; "display"
@@ -691,9 +692,17 @@ function activeBypassThreshold() {
   return bypassThresholdPx(settings.bypassAt, screenHeight);
 }
 
+// The mode to draw with. Above the threshold only the upscaler is dropped, so
+// interpolation and the picture controls keep working on the source pixels.
+function renderMode() {
+  return currentVideo && sourceShouldBypass(settings.mode, currentVideo.videoHeight, activeBypassThreshold())
+    ? "native" : settings.mode;
+}
+
+// With the upscaler dropped and nothing else to draw, the page's own video is
+// shown instead of a copy. Gamma alone does not count: it needs interpolation.
 function isSourceBypassed() {
-  return Boolean(currentVideo) &&
-    sourceShouldBypass(settings.mode, currentVideo.videoHeight, activeBypassThreshold());
+  return renderMode() !== settings.mode && !settings.fiInfra && !pictureFilter(settings);
 }
 
 // The texture still describes a previous source (size change without a new
@@ -793,7 +802,7 @@ function ensureCompareLabels() {
       : canvas.nextSibling;
     canvas.parentNode.insertBefore(compareRightEl, after);
   }
-  compareRightEl.textContent = modeDisplayName(settings.mode);
+  compareRightEl.textContent = modeDisplayName(renderMode());
   const vis = canShowOverlayFrame() ? "visible" : "hidden";
   compareLeftEl.style.visibility = vis;
   compareRightEl.style.visibility = vis;
@@ -2960,8 +2969,8 @@ function videoOverlayGeometry(video, overlay) {
   };
 }
 
-// Sources at or above the bypass threshold are presented natively: the frame
-// loop stops, the canvas hides and the <video> paints itself again.
+// A bypassed source is presented natively: the frame loop stops, the canvas
+// hides and the <video> paints itself again.
 function engageNativeBypass() {
   cancelScheduledFrame();
   cancelFiMid();
@@ -3050,14 +3059,14 @@ function fiLeaveDirectCompositor() {
 
 function fiDirectConfig() {
   if (!settings.fiInfra || !fiGpuEngine?.compositor?.ready || fiGpuEngine.destroyed || fiGpuEngine.lost) return null;
-  const w = currentVideo.videoWidth, h = currentVideo.videoHeight;
-  const ravu = (settings.mode === "ravu" || settings.mode === "artcnn") && shouldUseRavu(w, h, canvas.width, canvas.height, settings.quality);
-  const artcnn = ravu && settings.mode === "artcnn" && fiGpuEngine.compositor.supportedAlgorithms?.includes("artcnn");
+  const w = currentVideo.videoWidth, h = currentVideo.videoHeight, mode = renderMode();
+  const ravu = (mode === "ravu" || mode === "artcnn") && shouldUseRavu(w, h, canvas.width, canvas.height, settings.quality);
+  const artcnn = ravu && mode === "artcnn" && fiGpuEngine.compositor.supportedAlgorithms?.includes("artcnn");
   // FSR enlargement continues through its existing EASU implementation.
-  if (!ravu && settings.mode !== "native" && (canvas.width > w || canvas.height > h)) return null;
+  if (!ravu && mode !== "native" && (canvas.width > w || canvas.height > h)) return null;
   const picture = pictureAdjust(settings);
-  const config = {algorithm:artcnn ? "artcnn" : ravu ? "ravu" : settings.mode === "native" ? "native" : "rcas",
-    strength:settings.mode === "native" ? 0 : adjustedRcasStrength(settings.strength / 100, Math.max(canvas.width / w, canvas.height / h)),
+  const config = {algorithm:artcnn ? "artcnn" : ravu ? "ravu" : mode === "native" ? "native" : "rcas",
+    strength:mode === "native" ? 0 : adjustedRcasStrength(settings.strength / 100, Math.max(canvas.width / w, canvas.height / h)),
     compare:settings.compare, ...(settings.protectNoise ? {protectNoise:true} : {}),
     ...(picture ? {picture} : {})};
   return fiGpuEngine.compositor.canRenderDimensions?.(w, h, canvas.width, canvas.height, config) ? config : null;
@@ -3136,6 +3145,7 @@ function fiDrawDirect(options, drawKind, cpuStart) {
 function draw(options = {}) {
   if (stopped || !canRender() ||
       !currentVideo || !currentVideo.parentElement || !gl || !program || !rcasProgram || !canvas.parentNode) return;
+  const mode = renderMode();
   let drawKind = frameDrawKind(options);
   // A redraw whose texture no longer matches the video's source size (ABR
   // switch, new clip, decoder reconfig) must not be skipped: the canvas
@@ -3164,7 +3174,7 @@ function draw(options = {}) {
   if (drawKind === "redraw" &&
       (textureWidth !== currentVideo.videoWidth || textureHeight !== currentVideo.videoHeight)) return;
   if (fiDrawDirect(options, drawKind, cpuStart)) return;
-  if ((settings.mode === "ravu" || settings.mode === "artcnn") &&
+  if ((mode === "ravu" || mode === "artcnn") &&
       shouldUseRavu(
         currentVideo.videoWidth, currentVideo.videoHeight, canvas.width, canvas.height,
         settings.quality,
@@ -3339,10 +3349,10 @@ function draw(options = {}) {
   // upscaler VAO after all capture/synthesis paths, not only at draw entry.
   gl.bindVertexArray(vao);
 
-  if ((settings.mode === "ravu" || settings.mode === "artcnn") &&
+  if ((mode === "ravu" || mode === "artcnn") &&
       shouldUseRavu(srcW, srcH, canvas.width, canvas.height, settings.quality)) {
-    let artcnn = settings.mode === "artcnn" && artcnnContext === gl && Boolean(artcnnPrograms);
-    if (settings.mode === "artcnn" && !artcnn && !artcnnError && !artcnnPromise) {
+    let artcnn = mode === "artcnn" && artcnnContext === gl && Boolean(artcnnPrograms);
+    if (mode === "artcnn" && !artcnn && !artcnnError && !artcnnPromise) {
       // RAVU presents while ArtCNN compiles; the next frame switches over.
       loadArtcnnAssets().then(ready => { if (ready && settings.mode === "artcnn" && currentVideo) draw(); });
     }
@@ -3415,8 +3425,8 @@ function draw(options = {}) {
       : (useRcas
         ? `RAVU-lite AR → RCAS${ravuFloatTarget ? "" : " (8-bit)"}`
         : `RAVU-lite AR${ravuFloatTarget ? "" : " (8-bit)"}`) +
-        (settings.mode === "artcnn" ? (artcnnError ? " (ArtCNN unavailable)" : " (ArtCNN loading)") : "");
-  } else if (settings.mode === "native") {
+        (mode === "artcnn" ? (artcnnError ? " (ArtCNN unavailable)" : " (ArtCNN loading)") : "");
+  } else if (mode === "native") {
     releaseArtcnnTargets();
     selectSpatialTargets(false, false);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -3476,8 +3486,8 @@ function draw(options = {}) {
         rcasStrength, settings.compare ? 1 : 0,
       );
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      activePipeline = (settings.mode === "ravu" || settings.mode === "artcnn")
-        ? `RCAS (${modeDisplayName(settings.mode)} skipped: economy profile + output ≤ source)`
+      activePipeline = (mode === "ravu" || mode === "artcnn")
+        ? `RCAS (${modeDisplayName(mode)} skipped: economy profile + output ≤ source)`
         : "RCAS";
     }
   }
@@ -4072,8 +4082,9 @@ function hideCanvas() {
 }
 
 function applySettings(value) {
-  const previous = settings;
+  const previous = settings, wasBypassed = isSourceBypassed();
   settings = normalizeSettings(value);
+  const bypassedChanged = isSourceBypassed() !== wasBypassed;
   const engineChanged = settings.fiEngine !== previous.fiEngine ||
     settings.fiProfile !== previous.fiProfile || settings.fiNeuralRevision !== previous.fiNeuralRevision || settings.fiModelRevision !== previous.fiModelRevision;
   if (engineChanged) {fiAnalyticStep=0;fiAnalyticSlow=0;fiAnalyticRetryAt=0;globalThis.VENeuralClient?.clear();}
@@ -4137,8 +4148,9 @@ function applySettings(value) {
   if (previous.mode === "off") {
     status = "idle";
     rescan();
-  } else if (modeChanged || qualityChanged || bypassChanged) {
-    activateRenderer();
+  } else if (modeChanged || qualityChanged || bypassChanged || bypassedChanged) {
+    // No frames were captured while bypassed, so the last one is out of date.
+    activateRenderer(bypassedChanged);
   } else if (interactionChanged || fiChanged) {
     layoutDirty = true;
     resetMetricWindow(performance.now());
@@ -4231,6 +4243,7 @@ function snapshot() {
     videoInViewport,
     canRender: canRender(),
     bypassed: isSourceBypassed(),
+    upscaleSkipped: renderMode() !== settings.mode,
     bypassThreshold: Number.isFinite(bypassThreshold) ? bypassThreshold : 0,
     sourceWidth: currentVideo ? currentVideo.videoWidth : 0,
     sourceHeight: currentVideo ? currentVideo.videoHeight : 0,
@@ -4607,7 +4620,7 @@ function selfCheck() {
     throw new Error("selfCheck: draw kind classification failed");
   }
   const drawSrc = String(draw);
-  const ravuAssetGate = drawSrc.indexOf('if ((settings.mode === "ravu" || settings.mode === "artcnn") &&');
+  const ravuAssetGate = drawSrc.indexOf('if ((mode === "ravu" || mode === "artcnn") &&');
   const ravuAssetLoad = drawSrc.indexOf("loadRavuAssets()", ravuAssetGate);
   if (ravuAssetGate < 0 || ravuAssetLoad < 0 ||
       !drawSrc.slice(ravuAssetGate, ravuAssetLoad).includes("shouldUseRavu(")) {
